@@ -12,7 +12,8 @@ Key behaviours
   - Auto-connect on first call via the COM thread.
   - Thread-safe: all methods submit to the same apartment thread.
   - SuppressDialogs set on connect to prevent modal dialogs from hanging.
-  - Timeout + auto-retry with back-off; reconnects on connection loss.
+  - Retry with back-off and reconnect only on connection loss; a call that
+    outlives the timeout is reported, not retried (Aspen is still busy).
   - .apw/.apwz open with InitFromFile2, .bkp with InitFromArchive2
     (InitFromArchive2 on an .apw leaves Data\\Blocks empty).
   - attach(): bind to a document already open in the Aspen GUI through the
@@ -260,9 +261,15 @@ class AspenConnection:
                     _COM.submit(self._connect, _TIMEOUT_SECONDS)
                 return _COM.submit(fn, _TIMEOUT_SECONDS)
             except queue.Empty:
-                logger.warning("COM call timed out (attempt %d/%d)", attempt + 1, _MAX_RETRIES)
-                last_exc = TimeoutError(f"COM call timed out after {_TIMEOUT_SECONDS}s")
-                _COM.submit(self._force_reconnect, 10)
+                # The job is still running inside Aspen on the COM thread. Retrying
+                # queues the same work again, and a reconnect drops the open
+                # document (live V15, 2026-12-06: the reconnect after a long
+                # thorough scan was followed by an aspenplus.exe crash). Report it.
+                logger.warning("COM call still running after %ds; not retried", _TIMEOUT_SECONDS)
+                raise TimeoutError(
+                    f"Aspen is still working on this request after {_TIMEOUT_SECONDS} s. It was "
+                    "not retried and the open file was kept; later calls wait until Aspen "
+                    "finishes it.") from None
             except Exception as exc:
                 last_exc = exc
                 is_dead = _COM.submit(self._is_dead, 10)

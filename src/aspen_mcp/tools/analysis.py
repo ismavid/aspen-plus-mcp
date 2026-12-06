@@ -563,14 +563,12 @@ def tool_find_incomplete_inputs(thorough: bool = False) -> str:
     - Unknown block types: list all active-but-unset params (traditional).
     """
     try:
-        def impl():
+        def list_blocks():
             tree = aspen._app.RootModel("")
             blks = _walk(tree, "Data", "Blocks")
             if blks is None:
-                return "No Blocks node found"
-
-            results = []
-            skipped: list[str] = []
+                return None
+            names, done = [], []
             for bi in range(500):
                 try:
                     blk = blks.Elements(bi)
@@ -578,58 +576,68 @@ def tool_find_incomplete_inputs(thorough: bool = False) -> str:
                     break
                 if blk is None:
                     break
-                blk_name = blk.Name
-                if not thorough and _input_complete(blk):
-                    skipped.append(blk_name)
-                    continue
-                blk_type = _get_block_type(tree, blk_name)
+                (done if not thorough and _input_complete(blk) else names).append(blk.Name)
+            return names, done
 
-                critical, irrelevant, optional, mode_info = _categorize_block_params(tree, blk_name)
+        listed = aspen.call(list_blocks)
+        if listed is None:
+            return "No Blocks node found"
+        names, skipped = listed
 
-                if not (critical or irrelevant or optional):
-                    continue
+        def scan_block(blk_name):
+            tree = aspen._app.RootModel("")
+            return (_get_block_type(tree, blk_name),) + tuple(_categorize_block_params(tree, blk_name))
 
-                header = "  [" + blk_name
-                if blk_type:
-                    header += " (" + blk_type + ")"
-                if mode_info:
-                    header += "]  Current mode: " + mode_info
-                else:
-                    header += "]"
-                results.append(header)
+        results = []
+        # One COM call per block: the whole thorough scan of a 40-block file takes about
+        # 50 s, and a single call past the COM timeout once ended in an Aspen crash.
+        for blk_name in names:
+            blk_type, critical, irrelevant, optional, mode_info = aspen.call(
+                lambda n=blk_name: scan_block(n))
 
-                if critical:
-                    results.append("    == Critical (needed for current mode) ==")
-                    results.extend(critical)
+            if not (critical or irrelevant or optional):
+                continue
 
-                if irrelevant:
-                    results.append("    -- Mode-irrelevant (needed if mode changes) --")
-                    shown = irrelevant[:5]
-                    for item in shown:
-                        results.append(item)
-                    if len(irrelevant) > 5:
-                        results.append("      ... and " + str(len(irrelevant) - 5) + " more")
+            header = "  [" + blk_name
+            if blk_type:
+                header += " (" + blk_type + ")"
+            if mode_info:
+                header += "]  Current mode: " + mode_info
+            else:
+                header += "]"
+            results.append(header)
 
-                if optional:
-                    results.append("    .. Other optional params ..")
-                    shown = optional[:5]
-                    for item in shown:
-                        results.append(item)
-                    if len(optional) > 5:
-                        results.append("      ... and " + str(len(optional) - 5) + " more")
+            if critical:
+                results.append("    == Critical (needed for current mode) ==")
+                results.extend(critical)
 
-                results.append("")
+            if irrelevant:
+                results.append("    -- Mode-irrelevant (needed if mode changes) --")
+                shown = irrelevant[:5]
+                for item in shown:
+                    results.append(item)
+                if len(irrelevant) > 5:
+                    results.append("      ... and " + str(len(irrelevant) - 5) + " more")
 
-            util_lines = _check_utilities_completeness(tree)
-            note = ("" if not skipped else
-                    f"\n(Aspen marks input complete for {len(skipped)} block(s), not scanned: "
-                    + ", ".join(skipped) + ". Use thorough=True to list their optional params.)")
-            if not results and not util_lines:
-                return "All inputs appear complete." + note
-            if util_lines:
-                results = util_lines + results
-            return ("Params likely needing input:\n" + "\n".join(results).rstrip("\n\n")) + note
-        return aspen.call(impl)
+            if optional:
+                results.append("    .. Other optional params ..")
+                shown = optional[:5]
+                for item in shown:
+                    results.append(item)
+                if len(optional) > 5:
+                    results.append("      ... and " + str(len(optional) - 5) + " more")
+
+            results.append("")
+
+        util_lines = aspen.call(lambda: _check_utilities_completeness(aspen._app.RootModel("")))
+        note = ("" if not skipped else
+                f"\n(Aspen marks input complete for {len(skipped)} block(s), not scanned: "
+                + ", ".join(skipped) + ". Use thorough=True to list their optional params.)")
+        if not results and not util_lines:
+            return "All inputs appear complete." + note
+        if util_lines:
+            results = util_lines + results
+        return ("Params likely needing input:\n" + "\n".join(results).rstrip("\n\n")) + note
     except Exception as exc:
         return f"Error: {exc}"
 
