@@ -58,9 +58,15 @@ def _size(obj: Any) -> int:
         return len(str(obj))
 
 
+def _encoding(path: str) -> str:
+    with open(path, "rb") as f:
+        bom = f.read(2)
+    return "utf-16" if bom in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+
+
 def _head(path: str, n: int = 4000) -> str:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, "r", encoding=_encoding(path), errors="replace") as f:
             return f.read(n)
     except Exception as exc:
         return f"<unreadable: {exc}>"
@@ -149,22 +155,25 @@ def probe_export(app, outdir: str, enums: dict) -> dict:
 
 def probe_incomplete(app, enums: dict) -> dict:
     root = app.Tree
-    res: dict[str, Any] = {}
-    paths, t0 = [], time.perf_counter()
-    try:
-        node = root.NextIncomplete
-        for _ in range(50):
-            if node is None:
-                break
-            try:
-                paths.append(node.AttributeValue(enums.get("HAPAttributeNumber", {}).get("HAP_FULLNAME", 0)) or node.Name)
-            except Exception:
-                paths.append(getattr(node, "Name", "?"))
-            node = node.NextIncomplete
-        res["next_incomplete"] = {"s": round(time.perf_counter() - t0, 4), "found": paths}
-    except Exception as exc:
-        res["next_incomplete"] = {"error": f"{type(exc).__name__}: {exc}", "found": paths}
-    cs = enums.get("HAPAttributeNumber", {}).get("HAP_COMPSTATUS")
+    attrs = enums.get("HAPAttributeNumber", {})
+    res: dict[str, Any] = {"codes": enums.get("HAPCompStatusCode", {})}
+    codes = sorted(set((enums.get("HAPCompStatusCode") or {}).values())) or [0]
+    for code in codes:
+        paths, t0 = [], time.perf_counter()
+        try:
+            node = root.NextIncomplete(code)
+            for _ in range(50):
+                if node is None:
+                    break
+                try:
+                    paths.append(node.AttributeValue(attrs.get("HAP_FULLNAME", 65)) or node.Name)
+                except Exception:
+                    paths.append(getattr(node, "Name", "?"))
+                node = node.NextIncomplete(code)
+            res[f"next_incomplete_{code}"] = {"s": round(time.perf_counter() - t0, 4), "found": paths}
+        except Exception as exc:
+            res[f"next_incomplete_{code}"] = {"error": f"{type(exc).__name__}: {exc}", "found": paths}
+    cs = attrs.get("HAP_COMPSTATUS")
     if cs is not None:
         out, t, err = _timed(lambda: root.FindNode(r"\Data\Blocks").AttributeValue(cs))
         res["compstatus_blocks"] = {"s": t, "value": out, "error": err}
@@ -187,9 +196,16 @@ def probe_values(app, stream: str | None) -> dict:
         return vals
     out, t, err = _timed(loop)
     res["loop"] = {"s": t, "n": len(out or {}), "error": err}
-    for attr in ("Values", "RowCount"):
-        out, t, err = _timed(lambda: getattr(col, attr))
-        res[attr] = {"s": t, "type": type(out).__name__, "repr": repr(out)[:800], "error": err}
+    out, t, err = _timed(lambda: col.Values)
+    res["Values"] = {"s": t, "type": type(out).__name__, "n": len(out or ()), "repr": repr(out)[:400], "error": err}
+    out, t, err = _timed(lambda: col.RowCount(0))
+    res["RowCount"] = {"s": t, "value": out, "error": err}
+    # names + Values: what a fast reader would actually do
+    def names_then_values():
+        names = [col.ItemName(i, 0) for i in range(col.Count)]
+        return dict(zip(names, col.Values))
+    out, t, err = _timed(names_then_values)
+    res["names_ItemName_plus_Values"] = {"s": t, "n": len(out or {}), "error": err}
     return res
 
 
@@ -223,6 +239,29 @@ def probe_binding(app, stream: str | None) -> dict:
     return res
 
 
+def probe_sumxml_parse(path: str | None) -> dict:
+    """Parse the SUMXML export locally: time it and list what it contains."""
+    import xml.etree.ElementTree as ET
+    if not path or not os.path.exists(path):
+        return {"error": "no SUMXML file"}
+    t0 = time.perf_counter()
+    with open(path, "r", encoding=_encoding(path)) as f:
+        root = ET.fromstring(f.read())
+    t_parse = round(time.perf_counter() - t0, 4)
+    kinds: dict[str, list[str]] = {}
+    for el in root:
+        kinds.setdefault(el.tag, []).append(el.get("name", ""))
+    sample = {}
+    for el in root:
+        if el.tag.startswith("Stream"):
+            sample = {"tag": el.tag, "name": el.get("name"),
+                      "fields": [(c.tag, c.get("unit"), (c.findtext("Value") or "")[:60])
+                                 for c in list(el)[:40]]}
+            break
+    return {"parse_s": t_parse, "elements": {k: v[:30] for k, v in kinds.items()},
+            "stream_sample": sample}
+
+
 def probe_metadata() -> dict:
     roots = [os.environ.get("ASPEN_PLUS_ENGINE", ""),
              r"C:\Program Files\AspenTech\Aspen Plus V15.0\Engine",
@@ -248,6 +287,8 @@ def run_probes(report: dict, outdir: str) -> None:
     # Export needs results: run once more so the export reflects a converged state.
     p["export"], p["export_s"], p["export_error"] = _timed(
         lambda: aspen.call(lambda: probe_export(aspen._app, outdir, enums)))
+    p["sumxml_parse"] = probe_sumxml_parse(
+        ((p.get("export") or {}).get("HAPEXP_SUMXML") or {}).get("file"))
     p["incomplete"], _, p["incomplete_error"] = _timed(
         lambda: aspen.call(lambda: probe_incomplete(aspen._app, enums)))
     p["values"], _, p["values_error"] = _timed(
@@ -269,10 +310,13 @@ def summary(report: dict) -> str:
         lines.append(f"  {k:28s} {v.get('s')} s  {v.get('bytes')} B  n={v.get('n', '')} {v.get('error') or ''}")
     for k, v in (p.get("export") or {}).items():
         lines.append(f"  export {k:20s} {v.get('s')} s  {v.get('bytes')} B  {v.get('error') or ''}")
-    ni = (p.get("incomplete") or {}).get("next_incomplete", {})
-    lines.append(f"  NextIncomplete              {ni.get('s')} s  found={len(ni.get('found') or [])} {ni.get('error') or ''}")
+    for k, ni in (p.get("incomplete") or {}).items():
+        if k.startswith("next_incomplete"):
+            lines.append(f"  {k:27s} {ni.get('s')} s  found={len(ni.get('found') or [])} {ni.get('error') or ''}")
+    sx = p.get("sumxml_parse") or {}
+    lines.append(f"  SUMXML parse                {sx.get('parse_s')} s  kinds={list((sx.get('elements') or {}).keys())} {sx.get('error') or ''}")
     v = p.get("values") or {}
-    lines.append(f"  Values loop/bulk            {v.get('loop', {}).get('s')} s / {v.get('Values', {}).get('s')} s ({v.get('Values', {}).get('type')})")
+    lines.append(f"  Values loop/bulk/names+bulk {v.get('loop', {}).get('s')} s / {v.get('Values', {}).get('s')} s / {v.get('names_ItemName_plus_Values', {}).get('s')} s")
     bd = p.get("binding") or {}
     lines.append(f"  binding late/early          {bd.get('late_s')} s / {bd.get('early_s')} s for {bd.get('reads')} reads {bd.get('early_error') or ''}")
     r = p.get("reinit") or {}
