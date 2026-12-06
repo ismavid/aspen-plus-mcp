@@ -144,9 +144,10 @@ def main() -> int:
         passed["A"] = ok
         if not ok:
             # Hypothesis: an analysis with incomplete input stops the others from running.
-            from aspen_mcp.tools.analysis import tool_find_incomplete_inputs
-            step(A, "incomplete", lambda: tool_find_incomplete_inputs(thorough=True))
-            step(A, "pure1_input_full", lambda: find(rf"{pa.FOLDER}\PURE1\Input", 2, 120))
+            # (find_incomplete_inputs(thorough=True) crashed Aspen here in check 3: not called.)
+            step(A, "pure1_input_full", lambda: find(rf"{pa.FOLDER}\PURE1\Input", 1, 120))
+            for v in ("PLIST", "COMPS"):
+                step(A, f"pure1_{v}", lambda v=v: find(rf"{pa.FOLDER}\PURE1\Input\{v}", 1, 10))
 
             def remove_pure():
                 def impl():
