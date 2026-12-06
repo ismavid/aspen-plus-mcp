@@ -77,8 +77,8 @@ def main() -> int:
     def tree():
         return aspen._app.RootModel("")
 
-    def find(path, depth=4):
-        return aspen.call(lambda: walk(tree().FindNode(path), depth))
+    def find(path, depth=4, limit=6):
+        return aspen.call(lambda: walk(tree().FindNode(path), depth, limit))
 
     r: dict[str, Any] = {"copy": copy}
     passed: dict[str, bool] = {}
@@ -142,6 +142,28 @@ def main() -> int:
             if not g.get("rows"):
                 step(A, f"probe_{n}", lambda n=n: probe_analysis(n))
         passed["A"] = ok
+        if not ok:
+            # Hypothesis: an analysis with incomplete input stops the others from running.
+            from aspen_mcp.tools.analysis import tool_find_incomplete_inputs
+            step(A, "incomplete", lambda: tool_find_incomplete_inputs(thorough=True))
+            step(A, "pure1_input_full", lambda: find(rf"{pa.FOLDER}\PURE1\Input", 2, 120))
+
+            def remove_pure():
+                def impl():
+                    folder = tree().FindNode(pa.FOLDER)
+                    for n in ("PURE1", "PURE2"):
+                        folder.Elements.Remove(n)
+                    return [c.Name for c in pa._kids(folder)]
+                return aspen.call(impl)
+            step(A, "remove_pure_left", remove_pure)
+            step(A, "run2", tool_reinit_and_run)
+            g = pa.tool_get_property_analysis("TXY1")
+            A["get_TXY1_alone"] = {k: (v if k != "columns" else {c: (vals[:3], len(vals))
+                                                              for c, vals in list(v.items())[:10]})
+                                   for k, v in g.items()}
+            step(A, "txy1_compstatus_alone",
+                 lambda: aspen.call(lambda: tree().FindNode(rf"{pa.FOLDER}\TXY1").AttributeValue(12)))
+            passed["A_txy_alone"] = bool(g.get("rows"))
         r["A_analysis"] = A
 
         # B
@@ -182,7 +204,8 @@ def main() -> int:
         step(C, "table", table)
         t = C.get("table") or {}
         passed["C"] = (all("error" not in (C.get(k) or {}) for k in ("call2_points", "call3_again"))
-                       and (t.get("values") or [[]])[1:3] == [[float(v) for v in p] for p in pts[:2]]
+                       and [[float(v) for v in row] for row in (t.get("values") or [[]])[1:3]]
+                       == [[float(v) for v in p] for p in pts[:2]]
                        and (t.get("use") or [None])[0] == "STD-DEV")
         r["C_regression"] = C
     finally:
