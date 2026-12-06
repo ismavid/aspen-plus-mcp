@@ -108,7 +108,7 @@ def main() -> int:
     os.environ["ASPEN_MCP_COPY_ON_OPEN"] = "0"
 
     r: dict[str, Any] = {"root": str(root), "listing": list_folder(root), "files": {}}
-    from aspen_mcp.com_bridge import aspen
+    from aspen_mcp.com_bridge import aspen, _COM
     from aspen_mcp.tools.simulation import tool_open_file, tool_close_file
 
     for f in files:
@@ -130,7 +130,7 @@ def main() -> int:
                 tree = aspen._app.RootModel("")
                 return {"results_summary": walk(tree.FindNode(r"\Data\Results Summary"), 4),
                         "name_hits": name_hits(tree.FindNode(r"\Data"), 3, "\\Data")}
-            rec["com"] = aspen.call(impl)
+            rec["com"] = _COM.submit(impl, 300)      # one long read; no retry/reconnect
         except Exception as exc:
             rec["com"] = f"{type(exc).__name__}: {exc}"[:400]
         finally:
