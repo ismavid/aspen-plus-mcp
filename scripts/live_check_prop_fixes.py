@@ -90,47 +90,60 @@ def main() -> int:
         want = os.environ.get("DEBUG_EST_COMP")
         est_comp = want if want in comps else c1
 
-        def probe_analysis(n):
-            """Where the analysis results are: several routes into Output\\Prop Data."""
-            def impl():
-                obj = tree().FindNode(rf"{pa.FOLDER}\{n}")
-                res: dict[str, Any] = {}
-                for label, fn in (
-                    ("compstatus", lambda: obj.AttributeValue(12)),
-                    ("output", lambda: walk(obj.Elements("Output"), 2, 10)),
-                    ("find_proptab", lambda: walk(obj.FindNode(r"Output\Prop Data\PROPTAB"), 4)),
-                    ("item0", lambda: walk(obj.Elements("Output").Elements("Prop Data").Elements.Item(0), 4)),
-                    ("item_name", lambda: walk(obj.Elements("Output").Elements("Prop Data").Elements.Item("PROPTAB"), 4)),
-                    ("node_find", lambda: walk(obj.Elements("Output").Elements("Prop Data").FindNode("PROPTAB"), 4)),
-                    ("prop_data_dims", lambda: (lambda e: {"dim": e.Dimension, "rows": [e.RowCount(d) for d in range(int(e.Dimension or 0))]})(obj.Elements("Output").Elements("PROP_DATA").Elements)),
-                    ("input", lambda: walk(obj.Elements("Input"), 1, 40)),
-                ):
-                    try:
-                        v = fn()
-                        res[label] = v if v is not None else "None"
-                    except Exception as exc:
-                        res[label] = f"{type(exc).__name__}: {exc}"[:300]
-                return res
-            out = aspen.call(impl)
-            try:
-                from aspen_mcp import snapshot
-                snap = snapshot.get()
-                if snap is None:
-                    out["snapshot"] = f"no snapshot: {snapshot.last_error}"
-                else:
-                    hits = {tag: {k: str(v)[:600] for k, v in objs.items() if n in str(k).upper()}
-                            for tag, objs in snap["objects"].items()}
-                    out["snapshot_tags"] = sorted(snap["objects"])
-                    out["snapshot_hits"] = {t: h for t, h in hits.items() if h}
-            except Exception as exc:
-                out["snapshot"] = f"{type(exc).__name__}: {exc}"
-            return out
-
         # A
         A: dict[str, Any] = {}
-        step(A, "add_PURE1", lambda: pa.tool_add_pure_analysis("PURE1", "CP", [c1], 300, 400))
-        step(A, "add_PURE2", lambda: pa.tool_add_pure_analysis("PURE2", "PL", [c1, c2], 300, 400))
+
+        def phase_flags(path):
+            def impl():
+                inp = tree().FindNode(path)
+                if inp is None:
+                    return None
+                keys = [f"{p}_PHASE" for p in pa.PHASES] + ["PUREPROP", "PROPTYPE", "VARVALUE",
+                                                           "TUNITLABEL", "TLOWER", "TUPPER"]
+                return {k: getattr(pa._child(inp, k), "Value", "<none>") for k in keys}
+            return aspen.call(impl)
+        step(A, "existing_PURE-1_input", lambda: phase_flags(rf"{pa.FOLDER}\PURE-1\Input"))
+
+        def phase_experiment():
+            """Raw PURE without phases, then one flag at a time; status after each."""
+            def impl():
+                folder = tree().FindNode(pa.FOLDER)
+                folder.Elements.Add("PURETST!PURE")
+                obj = pa._child(folder, "PURETST")
+                inp = pa._child(obj, "Input")
+                res = {}
+                try:
+                    plan = pa.plan_pure("CP", [c1], 300, 400, t_units="K")
+                    for node, value in plan["writes"]:
+                        if isinstance(node, str) and node.endswith("_PHASE"):
+                            continue
+                        if isinstance(node, tuple):
+                            node = next((n for n in node if pa._child(inp, n) is not None), None)
+                            if node is None:
+                                continue
+                        pa._set(inp, [node], value)
+                    for vector, values in plan["rows"]:
+                        for v in values:
+                            i = pa._insert_row(inp, vector)
+                            pa._set(inp, [vector, i], v)
+                    res["no_phase"] = obj.AttributeValue(12)
+                    pa._set(inp, ["LIQUID_PHASE"], "YES")
+                    res["liquid"] = obj.AttributeValue(12)
+                    pa._set(inp, ["VAPOR_PHASE"], "YES")
+                    res["liquid_vapor"] = obj.AttributeValue(12)
+                finally:
+                    folder.Elements.Remove("PURETST")
+                return res
+            return aspen.call(impl)
+        step(A, "phase_experiment", phase_experiment)
+
+        step(A, "add_PURE1", lambda: pa.tool_add_pure_analysis("PURE1", "CP", [c1], 300, 400, t_units="K"))
+        step(A, "add_PURE2", lambda: pa.tool_add_pure_analysis("PURE2", "PL", [c1, c2], 300, 400,
+                                                                t_units="K", phases=["LIQUID", "VAPOR"]))
         step(A, "add_TXY1", lambda: pa.tool_add_binary_analysis("TXY1", c1, c2, "TXY", pressures=[1.0]))
+        step(A, "status_after_add", lambda: aspen.call(lambda: {
+            n: getattr(tree().FindNode(rf"{pa.FOLDER}\{n}"), "AttributeValue", lambda _: None)(12)
+            for n in ("PURE1", "PURE2", "TXY1")}))
         step(A, "run", tool_reinit_and_run)
         ok = True
         for n in ("PURE1", "PURE2", "TXY1"):
@@ -139,32 +152,7 @@ def main() -> int:
                                                         for c, vals in list(v.items())[:10]})
                              for k, v in g.items()}
             ok = ok and bool(g.get("rows"))
-            if not g.get("rows"):
-                step(A, f"probe_{n}", lambda n=n: probe_analysis(n))
         passed["A"] = ok
-        if not ok:
-            # Hypothesis: an analysis with incomplete input stops the others from running.
-            # (find_incomplete_inputs(thorough=True) crashed Aspen here in check 3: not called.)
-            step(A, "pure1_input_full", lambda: find(rf"{pa.FOLDER}\PURE1\Input", 1, 120))
-            for v in ("PLIST", "COMPS"):
-                step(A, f"pure1_{v}", lambda v=v: find(rf"{pa.FOLDER}\PURE1\Input\{v}", 1, 10))
-
-            def remove_pure():
-                def impl():
-                    folder = tree().FindNode(pa.FOLDER)
-                    for n in ("PURE1", "PURE2"):
-                        folder.Elements.Remove(n)
-                    return [c.Name for c in pa._kids(folder)]
-                return aspen.call(impl)
-            step(A, "remove_pure_left", remove_pure)
-            step(A, "run2", tool_reinit_and_run)
-            g = pa.tool_get_property_analysis("TXY1")
-            A["get_TXY1_alone"] = {k: (v if k != "columns" else {c: (vals[:3], len(vals))
-                                                              for c, vals in list(v.items())[:10]})
-                                   for k, v in g.items()}
-            step(A, "txy1_compstatus_alone",
-                 lambda: aspen.call(lambda: tree().FindNode(rf"{pa.FOLDER}\TXY1").AttributeValue(12)))
-            passed["A_txy_alone"] = bool(g.get("rows"))
         r["A_analysis"] = A
 
         # B

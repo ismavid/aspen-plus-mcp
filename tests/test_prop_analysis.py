@@ -89,14 +89,39 @@ class _LabelOnly:
         self.Elements = Els()
 
 
-def test_results_found_under_prop_data_folder_when_prop_data_empty():
-    table = _LabelOnly("Prop Data", [N("TEMP", kids=[N("TOTAL", kids=rows([100.0, 101.0]))])])
-    out = N("Output", kids=[N("PROP_DATA"), table])
-    node, t = pa.find_results(out)
-    assert node is table and t == {"TEMP TOTAL": [100.0, 101.0]}
+def test_flatten_reaches_children_by_label():
+    pd = _LabelOnly("PROP_DATA", [N("TEMP", kids=[N("TOTAL", kids=rows([100.0, 101.0]))])])
+    assert pa.flatten_table(pd) == {"TEMP TOTAL": [100.0, 101.0]}
 
 
-def test_results_prefer_prop_data_when_filled():
-    pd = N("PROP_DATA", kids=[N("CP", kids=[N("WATER", kids=rows([75.3]))])])
-    node, t = pa.find_results(N("Output", kids=[pd]))
-    assert node is pd and t == {"CP WATER": [75.3]}
+def test_plan_pure_selects_a_phase():
+    """Live V15: with every phase flag at NO the analysis is input-incomplete."""
+    w = dict(pa.plan_pure("CP", ["WATER"], 300, 400)["writes"])
+    assert w.get("LIQUID_PHASE") == "YES"
+    w = dict(pa.plan_pure("CP", ["WATER"], 300, 400, phases=["v", "liquid"])["writes"])
+    assert w.get("VAPOR_PHASE") == "YES" and w.get("LIQUID_PHASE") == "YES"
+    with pytest.raises(SpecError):
+        pa.plan_pure("CP", ["WATER"], 300, 400, phases=["PLASMA"])
+    with pytest.raises(SpecError):
+        pa.plan_pure("CP", ["WATER"], 300, 400, phases=[])
+
+
+class _Status(N):
+    def __init__(self, name, status):
+        super().__init__(name)
+        self._st = status
+
+    def AttributeValue(self, n):
+        assert n == pa.HAP_COMPSTATUS
+        return self._st
+
+
+def test_input_state_and_no_results_reason():
+    # values read live on V15 (2026-12-06): incomplete PURE, complete TXY not run, TXY with results
+    pure, txy = _Status("PURE1", 2105410), _Status("TXY1", 2105474)
+    assert pa.input_state(pure) == "incomplete" and pa.input_state(txy) == "complete"
+    assert pa.input_state(_Status("TXY1", 8321)) == "complete"
+    folder = N("Analysis", kids=[pure, txy])
+    assert "PURE1" in pa._no_results_reason(folder, txy)
+    assert "incomplete" in pa._no_results_reason(folder, pure)
+    assert "Run the simulation" in pa._no_results_reason(N("Analysis", kids=[txy]), txy)

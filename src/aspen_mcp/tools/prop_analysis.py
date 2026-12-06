@@ -12,8 +12,8 @@ COM layout, probed on V15 (2026-11-21):
 * PURE Input: PUREPROP (CP, CPIG, DHVL, PL, ...), COMPS\\#i, TVARVALUE=RANGE with
   TLOWER/TUPPER/TNPOINT, PVARVALUE=LIST with PLIST.
 * After a run: Output\\PROP_DATA\\<PROP>\\<phase or comp>\\...\\<row>, rows "1".."n".
-  Seen live with several analyses: PROP_DATA empty and the table under
-  Output\\"Prop Data"; the reader tries both.
+* Live V15: an analysis with incomplete input (HAP_COMPSTATUS bit 64) stops
+  every property analysis from running; PURE needs at least one <PHASE>_PHASE=YES.
 """
 
 from __future__ import annotations
@@ -80,12 +80,34 @@ def plan_binary(comp1: str, comp2: str, kind: str = "TXY", pressures: Any = None
     return {"type": "BINARY", "writes": writes, "rows": [rows]}
 
 
+PHASES = ("VAPOR", "LIQUID", "LIQ1", "LIQ2", "SOLID", "TOT")
+
+
+def _phases(phases: Any) -> list[str]:
+    if isinstance(phases, str):
+        phases = [phases]
+    out = []
+    for ph in phases or []:
+        p = str(ph).strip().upper()
+        p = {"V": "VAPOR", "VAP": "VAPOR", "L": "LIQUID", "LIQ": "LIQUID", "S": "SOLID",
+             "TOTAL": "TOT"}.get(p, p)
+        if p not in PHASES:
+            raise SpecError(f"phase must be among {', '.join(PHASES)}.")
+        if p not in out:
+            out.append(p)
+    if not out:
+        raise SpecError("Give at least one phase (e.g. LIQUID).")
+    return out
+
+
 def plan_pure(prop: str, components: list[str], t_lower: float, t_upper: float,
               points: int = 11, t_units: str | None = None, pressure: float = 1.0,
-              p_units: str | None = None, property_method: str | None = None) -> dict[str, Any]:
+              p_units: str | None = None, property_method: str | None = None,
+              phases: Any = ("LIQUID",)) -> dict[str, Any]:
     comps = [str(c).strip().upper() for c in (components or []) if str(c).strip()]
     if not comps:
         raise SpecError("Give at least one component.")
+    phase_list = _phases(phases)
     if float(t_lower) >= float(t_upper):
         raise SpecError("t_lower must be below t_upper.")
     # PURE uses VARVALUE for the temperature selector (TVARVALUE exists only in BINARY).
@@ -99,6 +121,9 @@ def plan_pure(prop: str, components: list[str], t_lower: float, t_upper: float,
     if t_units:
         writes.append((("TUNITLABEL", "UNITLABEL"), t_units))
     writes += [("PVARVALUE", "LIST"), ("PUNITLABEL", p_units or "atm")]
+    # Live V15: with every <PHASE>_PHASE flag at NO the analysis is input-incomplete,
+    # and an incomplete analysis stops all property analyses from running.
+    writes += [(f"{p}_PHASE", "YES") for p in phase_list]
     if property_method:
         writes.append(("OPSETNAME", str(property_method).upper()))
     return {"type": "PURE", "writes": writes, "rows": [("COMPS", comps), ("PLIST", [float(pressure)])]}
@@ -113,8 +138,8 @@ def _row_key(name: str) -> int | None:
 
 
 def _kids(n: Any) -> list:
-    """Children of a COM node by position; falls back to the row label when
-    Elements(i) gives nothing (seen on V15 Output folders such as "Prop Data")."""
+    """Children of a COM node by position, falling back to the row label when
+    Elements(i) gives nothing."""
     out = []
     try:
         els = n.Elements
@@ -142,24 +167,6 @@ def _kids(n: Any) -> list:
             continue
         out.append(c)
     return out
-
-
-RESULT_NODES = ("PROP_DATA", "Prop Data")
-
-
-def find_results(output: Any) -> tuple[Any, dict[str, list]]:
-    """First Output child among RESULT_NODES whose table has rows: (node, table)."""
-    for name in RESULT_NODES:
-        try:
-            node = output.Elements(name)
-        except Exception:
-            node = None
-        if node is None:
-            continue
-        table = flatten_table(node)
-        if table:
-            return node, table
-    return None, {}
 
 
 def flatten_table(prop_data: Any) -> dict[str, list]:
@@ -209,6 +216,31 @@ def add_vapor_fractions(table: dict[str, list], comps: list[str]) -> None:
             table[f"y {comp} (K*x)"] = [None if a is None or b is None else a * b for a, b in zip(k, x)]
 
 
+HAP_COMPSTATUS = 12                         # HAPAttributeNumber (happ.tlb, V15)
+HAP_RESULTS_SUCCESS, HAP_INPUT_INCOMPLETE, HAP_INPUT_COMPLETE = 1, 64, 128
+
+
+def input_state(obj: Any) -> str | None:
+    """'incomplete', 'complete' or None (status unreadable) from HAP_COMPSTATUS."""
+    try:
+        st = int(obj.AttributeValue(HAP_COMPSTATUS))
+    except Exception:
+        return None
+    if st & HAP_INPUT_INCOMPLETE:
+        return "incomplete"
+    return "complete" if st & HAP_INPUT_COMPLETE else None
+
+
+def _no_results_reason(folder: Any, obj: Any) -> str:
+    if input_state(obj) == "incomplete":
+        return "Aspen marks this analysis input incomplete, so it does not run."
+    blocking = [c.Name for c in _kids(folder) if input_state(c) == "incomplete"]
+    if blocking:
+        return ("No results: analysis input is incomplete for " + ", ".join(blocking)
+                + ", and that stops every property analysis from running. Complete or delete it, then run.")
+    return "No results yet. Run the simulation first; if it ran, check the run messages."
+
+
 # ── COM tools ────────────────────────────────────────────────────────────
 def _create(name: str, plan: dict[str, Any]) -> str:
     from ..com_bridge import aspen
@@ -238,6 +270,9 @@ def _create(name: str, plan: dict[str, Any]) -> str:
                 for v in values:
                     i = _insert_row(inp, vector)
                     _set(inp, [vector, i], v)
+            if input_state(_child(folder, name)) == "incomplete":
+                raise SpecError("Aspen marks the analysis input incomplete, so it was removed "
+                                "(an incomplete analysis stops every property analysis from running).")
         except Exception:
             _remove_on_fail(folder, name)
             raise
@@ -259,10 +294,10 @@ def tool_add_binary_analysis(name: str, comp1: str, comp2: str, kind: str = "TXY
 def tool_add_pure_analysis(name: str, prop: str, components: list[str], t_lower: float,
                            t_upper: float, points: int = 11, t_units: str | None = None,
                            pressure: float = 1.0, p_units: str | None = None,
-                           property_method: str | None = None) -> str:
+                           property_method: str | None = None, phases: Any = ("LIQUID",)) -> str:
     try:
         return _create(_clean(name), plan_pure(prop, components, t_lower, t_upper, points,
-                                               t_units, pressure, p_units, property_method))
+                                               t_units, pressure, p_units, property_method, phases))
     except Exception as exc:
         return f"Error: {exc}"
 
@@ -282,11 +317,10 @@ def tool_get_property_analysis(name: str) -> dict:
             n = _child(inp, k) if inp is not None else None
             if n is not None and n.Value is not None:
                 info[k] = n.Value
-        out = _child(obj, "Output")
-        pd, table = find_results(out) if out is not None else (None, {})
-        if pd is None:
-            return {**info, "error": "No results for this analysis. Run the simulation first; "
-                                     "if it ran, check get_run_messages."}
+        pd = obj.FindNode(r"Output\PROP_DATA")
+        table = flatten_table(pd) if pd is not None else {}
+        if not table:
+            return {**info, "error": _no_results_reason(root.FindNode(FOLDER), obj)}
         comps = [info[k] for k in ("COMP1", "COMP2") if k in info]
         add_vapor_fractions(table, comps)
         units = {}
