@@ -83,6 +83,7 @@ from .tools.analysis_objects import (
     tool_add_transfer,
 )
 from .tools.layout import tool_get_layout, tool_move_blocks
+from .tools.transfer import tool_export_backup, tool_import_backup
 from .tools.edr import (
     tool_list_edr_exchangers,
     tool_get_edr,
@@ -261,13 +262,21 @@ def create_server() -> FastMCP:
 
     def tool(*targs, **tkwargs):
         """mcp.tool() that also writes every write-tool call to the change log."""
-        register = mcp.tool(*targs, **tkwargs)
-
         def deco(fn):
+            kwargs = dict(tkwargs)
+            hints = safety.annotations_for(fn.__name__)
+            if hints and "annotations" not in kwargs:
+                kwargs["annotations"] = hints
             if fn.__name__ in safety.WRITE_TOOLS:
                 fn = safety.logged(fn, _read_old_value)
                 fn = _invalidating(fn)
-            return register(fn)
+            try:
+                return mcp.tool(*targs, **kwargs)(fn)
+            except TypeError:
+                if "annotations" not in kwargs or "annotations" in tkwargs:
+                    raise
+                # A FastMCP too old to take annotations: register the tool without them.
+                return mcp.tool(*targs, **tkwargs)(fn)
         return deco
 
     # ── safety ───────────────────────────────────────────────────────────
@@ -992,6 +1001,32 @@ def create_server() -> FastMCP:
         and its graphics section is read. Units are Aspen drawing units (x right, y up).
         """
         return tool_get_layout()
+
+    @tool()
+    def export_backup(chunk: int = 0, token: str | None = None, chunk_chars: int | None = None) -> dict | str:
+        """Send the open simulation to the client as a full .bkp backup, for clients that cannot
+        read this PC's disk (a viewer page, a remote chat).
+
+        The working copy is saved as .bkp (as get_layout does) and returned gzip-compressed and
+        base64-encoded in "data", split into parts. Call without arguments for part 0; it returns
+        {name, path, token, chunk, chunks, bytes, sha256, encoding, data}. For the other parts call
+        export_backup(chunk=i, token=<token>). Join the parts, base64-decode, then gunzip.
+        chunk_chars sets the part size in characters (20,000 to 900,000; default 400,000).
+        A document attached from the GUI is never saved: it is sent only from a .bkp on disk.
+        """
+        return tool_export_backup(chunk, token, chunk_chars)
+
+    @tool()
+    def import_backup(name: str, data: str, chunk: int = 0, chunks: int = 1, token: str | None = None) -> str:
+        """Receive a .bkp backup from the client and open it, for clients that cannot write to
+        this PC's disk.
+
+        data is the file gzip-compressed then base64-encoded (plain base64 also works). A large
+        file is sent in several calls with the same token, chunk = 0..chunks-1. After the last
+        part the file is written to the work folder (imports) and opened like open_file: as a
+        working copy with its own change log. The log records the name, size and hash, not the data.
+        """
+        return tool_import_backup(name, data, chunk, chunks, token)
 
     @tool()
     def move_blocks(moves: dict, relative: bool = False, move_terminals: bool = True) -> str:
