@@ -7,6 +7,7 @@ COM apartment thread.
 from __future__ import annotations
 
 from ..com_bridge import aspen
+from .blocktype import model_type
 
 
 def _walk(root, *parts):
@@ -32,7 +33,7 @@ def _is_column(tree, name: str) -> bool:
     blk = _walk(tree, "Data", "Blocks", name)
     if blk is None:
         return False
-    if blk.Value in _COLUMN_TYPES:
+    if model_type(blk) in _COLUMN_TYPES:
         return True
     # Fresh blocks may have empty Value; check for column-specific params
     nstage = _walk(tree, "Data", "Blocks", name, "Input", "NSTAGE")

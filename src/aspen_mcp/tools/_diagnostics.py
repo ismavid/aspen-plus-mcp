@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..com_bridge import aspen
+from .blocktype import model_type
 from ._common import walk
 from ._error import mcp_tool
 
@@ -30,7 +31,8 @@ _UNIT_HINTS = {
 #   - default_mode: fallback if mode_param has no value yet
 #
 # To add a new block type: append to _BLOCK_MODES dict below.
-# The block type string comes from _get_block_type() which reads blk.Value
+# The block type string comes from _get_block_type(): the model type
+# (HAP_RECORDTYPE), or the icon name when that attribute is unreadable
 # (e.g. "RADFRAC", "HEATX", "VALVE", "MIXER", etc.).
 
 _BLOCK_MODES: dict[str, dict] = {
@@ -70,11 +72,11 @@ def _read_option_list(param_node):
 
 
 def _get_block_type(tree, block_name):
-    '''Get the Aspen block type string (e.g. HEATER, ICON2).'''
+    '''Get the block's model type (e.g. HEATER, RADFRAC); icon name as fallback.'''
     try:
         blk = walk(tree, "Data", "Blocks", block_name)
         if blk is not None:
-            return blk.Value
+            return model_type(blk)
     except Exception:
         pass
     return None
@@ -110,16 +112,20 @@ def _categorize_block_params(tree, block_name):
     mode_required = set()
     mode_optional = set()
 
+    if mode_config and walk(inp, mode_config["mode_param"]) is None:
+        mode_config = None          # this block has no such mode selector: list params plainly
     if mode_config:
         mode_param_name = mode_config["mode_param"]
         current_mode = _read_mode_value(tree, block_name, mode_param_name)
         if not current_mode:
             current_mode = mode_config.get("default_mode")
         mode_map = mode_config.get("mode_map", {})
-        if current_mode and current_mode in mode_map:
+        if current_mode in mode_map:
             mode_required = set(mode_map[current_mode])
-        for mode_vals in mode_map.values():
-            mode_optional.update(mode_vals)
+            for mode_vals in mode_map.values():
+                mode_optional.update(mode_vals)
+        else:
+            mode_config = None      # unknown mode value: don't guess which params it needs
 
     mode_info = None
     if mode_config and current_mode:

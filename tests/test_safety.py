@@ -190,4 +190,4 @@ def test_incomplete_scan_makes_one_com_call_per_block(fake_aspen, monkeypatch):
     monkeypatch.setattr(analysis, "_check_utilities_completeness", lambda tree: [])
     out = analysis.tool_find_incomplete_inputs(thorough=True)
     assert not out.startswith("Error"), out
-    assert len(calls) == 3          # list blocks, block B1, utilities
+    assert len(calls) == 4          # list blocks, block B1, utilities, property analyses

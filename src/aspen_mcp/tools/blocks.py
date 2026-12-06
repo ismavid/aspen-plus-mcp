@@ -11,6 +11,7 @@ from typing import Any
 from ..com_bridge import aspen
 from .. import snapshot
 from .analysis import _BLOCK_MODES
+from .blocktype import model_type, type_fields
 from .connectivity import block_connections
 from .units import node_unit, read_set_scalars, read_unit_set
 
@@ -108,7 +109,7 @@ def tool_get_block(name: str, detail: str = "summary") -> dict[str, Any]:
             blk = _walk(tree, "Data", "Blocks", name)
             if blk is None:
                 return {"error": f"Block '{name}' not found"}
-            result["type"] = blk.Value
+            result.update(type_fields(blk))
 
             units: dict[str, dict[str, str]] = {}
             for section in ("Input", "Output", "Subobjects", "Connections", "Ports"):
@@ -147,7 +148,7 @@ def _get_block_summary(name: str) -> dict[str, Any]:
             blk = _walk(tree, "Data", "Blocks", name)
             if blk is None:
                 return {"error": f"Block '{name}' not found"}
-            result: dict[str, Any] = {"name": name, "type": blk.Value, "detail": "summary"}
+            result: dict[str, Any] = {"name": name, **type_fields(blk), "detail": "summary"}
             units: dict[str, dict[str, str]] = {}
             inp = _walk(tree, "Data", "Blocks", name, "Input")
             if inp is not None:
@@ -191,7 +192,7 @@ def _add_spec_opt_warning(tree, block_name, param, context):
     blk = _walk(tree, "Data", "Blocks", block_name)
     if blk is None:
         return context
-    blk_type = blk.Value
+    blk_type = model_type(blk)
     mode_cfg = _BLOCK_MODES.get(blk_type)
     if mode_cfg is None:
         return context
