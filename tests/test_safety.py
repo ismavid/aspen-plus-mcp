@@ -180,3 +180,14 @@ def test_timeout_is_reported_without_retry_or_reconnect(monkeypatch):
     with pytest.raises(TimeoutError, match="still working"):
         conn.call(slow)
     assert submitted == ["slow"]
+
+
+def test_incomplete_scan_makes_one_com_call_per_block(fake_aspen, monkeypatch):
+    """The thorough scan of a 40-block file takes ~50 s: never one COM call for all of it."""
+    from aspen_mcp.tools import analysis
+    calls = []
+    monkeypatch.setattr(fake_aspen, "call", lambda fn: calls.append(fn) or fn())
+    monkeypatch.setattr(analysis, "_check_utilities_completeness", lambda tree: [])
+    out = analysis.tool_find_incomplete_inputs(thorough=True)
+    assert not out.startswith("Error"), out
+    assert len(calls) == 3          # list blocks, block B1, utilities

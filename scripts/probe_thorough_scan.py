@@ -32,6 +32,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("file")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--tool-only", action="store_true",
+                    help="skip the per-block phases; add the incomplete analysis and call the tool")
     a = ap.parse_args()
     src = os.path.abspath(a.file)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -97,9 +99,9 @@ def main() -> int:
     try:
         r["run"] = tool_reinit_and_run()
         log("run done")
-        r["phase1"] = scan("P1")
-        tot = sum(v.get("s", 0) for v in r["phase1"].values())
-        r["phase1_total_s"] = round(tot, 1)
+        if not a.tool_only:
+            r["phase1"] = scan("P1")
+            r["phase1_total_s"] = round(sum(v.get("s", 0) for v in r["phase1"].values()), 1)
 
         def add_incomplete():
             folder = aspen._app.RootModel("").FindNode(pa.FOLDER)
@@ -115,8 +117,18 @@ def main() -> int:
         except Exception as exc:
             r["phase2_added"] = f"{type(exc).__name__}: {exc}"[:300]
         log(f"phase2 added {r['phase2_added']}")
-        r["phase2"] = scan("P2")
-        r["phase2_total_s"] = round(sum(v.get("s", 0) for v in r["phase2"].values()), 1)
+        if not a.tool_only:
+            r["phase2"] = scan("P2")
+            r["phase2_total_s"] = round(sum(v.get("s", 0) for v in r["phase2"].values()), 1)
+        for thorough in (False, True):
+            key = f"tool_thorough_{thorough}"
+            log(f"{key} START")
+            t0 = time.perf_counter()
+            out = an.tool_find_incomplete_inputs(thorough=thorough)
+            r[key] = {"s": round(time.perf_counter() - t0, 1), "error": out.startswith("Error"),
+                      "head": out[:400], "lines": out.count("\n") + 1}
+            log(f"{key} END {json.dumps(r[key])}")
+            r[key + "_alive"] = direct(lambda: aspen._app.RootModel("").FindNode(r"\Data\Blocks") is not None, 30)
     finally:
         r["close"] = tool_close_file()
         log("closed")
@@ -127,6 +139,8 @@ def main() -> int:
     slow = sorted(((k, v.get("s", 0)) for k, v in r.get("phase1", {}).items()), key=lambda x: -x[1])[:5]
     print("phase1 total s:", r.get("phase1_total_s"), "slowest:", slow)
     print("phase2 total s:", r.get("phase2_total_s"))
+    for k in ("tool_thorough_False", "tool_thorough_True"):
+        print(k, {x: r.get(k, {}).get(x) for x in ("s", "error", "lines")}, "alive:", r.get(k + "_alive"))
     print("results:", path)
     return 0
 
