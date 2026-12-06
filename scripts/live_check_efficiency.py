@@ -143,8 +143,15 @@ def main() -> int:
         rep, t, err = _timed(tool_reinit_and_run)
         r["reinit_and_run"] = {"s": t, "report": str(rep)[:1500], "error": err}
         snapshot.invalidate()
-        _, t, _ = _timed(read_streams)
+        new_after, t, _ = _timed(read_streams)
         r["get_stream_all_after_run_s"] = t
+        os.environ["ASPEN_MCP_SNAPSHOT"] = "0"
+        old_after, t_o, _ = _timed(read_streams)
+        os.environ["ASPEN_MCP_SNAPSHOT"] = "1"
+        r["get_stream_after_run_compare"] = {
+            "old_s": t_o, "snapshot_s": t, "old_bytes": _size(old_after), "snapshot_bytes": _size(new_after),
+            "snapshot_used": sum(1 for v in (new_after or {}).values() if v.get("read_from")),
+            "diffs": compare_streams(old_after or {}, new_after or {})[:60]}
         # get_streams after the run: snapshot vs COM per-field fallback, same numbers?
         snap_tab, t_s, _ = _timed(tool_get_streams)
         os.environ["ASPEN_MCP_SNAPSHOT"] = "0"
@@ -196,6 +203,8 @@ def main() -> int:
           f"bytes {g.get('old_bytes')} -> {g.get('new_bytes')}; snapshot used {g.get('snapshot_used')}; diffs {len(g.get('diffs') or [])}")
     print(f"snapshot before run: error={r.get('snapshot_error_before_run')} raw={r.get('raw_export_before_run_error') or (r.get('raw_export_before_run') or {}).get('bytes')} engine_running={r.get('engine_is_running_before_run')}")
     print(f"get_streams before run: {r.get('get_streams')}")
+    ga = r.get("get_stream_after_run_compare", {})
+    print(f"get_stream after run: COM {ga.get('old_s')} s {ga.get('old_bytes')} B / snapshot {ga.get('snapshot_s')} s {ga.get('snapshot_bytes')} B; used {ga.get('snapshot_used')}; diffs {len(ga.get('diffs') or [])}")
     gs = r.get("get_streams_after_run", {})
     print(f"get_streams after run: snapshot {gs.get('snapshot_s')} s {gs.get('snapshot_bytes')} B / COM {gs.get('com_s')} s; diffs {len(gs.get('diffs') or [])}")
     print(f"get_block all: full {bl.get('full_s')} s {bl.get('full_bytes')} B / summary {bl.get('summary_s')} s {bl.get('summary_bytes')} B")

@@ -15,10 +15,10 @@ SUMXML = """<Plant xml:lang="en-US">
  <BAL_MASG_FLW domain="MASS-FLOW"/>
 </BlockRadfrac>
 <StreamMaterial name="3">
- <MOLEFRAC><COMPONENTS items="TOLUENE,PHENOL,MCH"/><Value>0.0261,0.0014,0.9726</Value></MOLEFRAC>
+ <MOLEFRAC><SUBSTREAM items="MIXED"/><COMPONENTS items="TOLUENE,PHENOL,MCH"/><Value>0.0261,0.0014,0.9726</Value></MOLEFRAC>
  <X><COMPONENTS items="TOLUENE,PHENOL,MCH"/><Value>0.0261,0.0014,0.9726</Value></X>
  <MOLEFLMX unit="LBMOL/HR"><Value>200</Value></MOLEFLMX>
- <TEMP_OUT unit="F"><Value>218.83</Value></TEMP_OUT>
+ <TEMP_OUT unit="F"><SUBSTREAM items="MIXED"/><Value>218.83</Value></TEMP_OUT>
  <PRES_OUT unit="PSIA"><Value>16</Value></PRES_OUT>
  <RES_TEMP unit="F"><Value>218.83</Value></RES_TEMP>
  <SOURCE><Value>B1</Value></SOURCE>
@@ -191,3 +191,20 @@ def test_get_streams_falls_back_to_com_fields(fake_aspen, monkeypatch):
     assert r["read_from"].startswith("COM")
     assert r["streams"]["3"] == {"RES_TEMP": 218.83, "RES_PRES": 16.0}
     assert r["units"] == {"RES_TEMP": "F", "RES_PRES": "psia"}
+
+
+def test_com_table_reads_substream_indexed_fields(monkeypatch):
+    """TEMP_OUT and MOLEFRAC sit under MIXED in the COM tree; the indexed node's
+    own Value (seen live as 1) must not be reported."""
+    from conftest import G, N, _FakeApp
+    from aspen_mcp.com_bridge import aspen
+    from aspen_mcp.tools.streams import tool_get_streams
+    temp = G("TEMP_OUT", N("MIXED", 180.5, "C"), value=1)
+    frac = G("MOLEFRAC", G("MIXED", N("A", 0.25), N("B", 0.75)), value=1)
+    tree = G("root", G("Data", G("Streams", G("S1", G("Output", temp, frac))), G("Blocks")))
+    monkeypatch.setattr(aspen, "_app", _FakeApp(tree), raising=False)
+    monkeypatch.setattr(aspen, "call", lambda fn: fn())
+    monkeypatch.setattr(snapshot, "get", lambda: None)
+    r = tool_get_streams(fields=["TEMP_OUT"])
+    assert r["streams"]["S1"] == {"TEMP_OUT": 180.5, "MOLEFRAC": [0.25, 0.75]}
+    assert r["units"]["TEMP_OUT"] == "C" and r["components"] == ["A", "B"]

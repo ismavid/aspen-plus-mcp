@@ -86,6 +86,9 @@ def parse_field(el: ET.Element) -> dict[str, Any]:
     {item: value}; several dimensions give {"index", "items", "values"}.
     """
     indexes = [c for c in el if c.tag != "Value" and c.get("items") is not None]
+    # A substream index with only MIXED (the usual case) adds nothing: drop it,
+    # so TEMP_OUT is a number and MOLEFRAC a {component: value} dict.
+    indexes = [c for c in indexes if c.get("items") != "MIXED"] if indexes else indexes
     text = el.findtext("Value")
     out: dict[str, Any] = {}
     if el.get("unit"):

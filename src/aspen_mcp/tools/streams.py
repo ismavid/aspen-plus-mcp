@@ -762,6 +762,25 @@ def tool_get_streams(names: list[str] | None = None, fields: list[str] | None = 
         return {"error": str(exc)}
 
 
+def _has_children(node: Any) -> bool:
+    try:
+        return node.Elements.Count > 0
+    except Exception:
+        return False
+
+
+def _leaf(node: Any) -> Any:
+    """The value node for a result field: stream results such as TEMP_OUT are
+    indexed by substream in the COM tree (TEMP_OUT\\MIXED), and the indexed
+    node's own Value is not the result."""
+    for _ in range(3):
+        if node is None or not _has_children(node):
+            return node
+        mixed = _walk(node, "MIXED")
+        node = mixed if mixed is not None else None
+    return None
+
+
 def _table_fields_on_com(names: list[str] | None, cols: list[str],
                          basis: str | None) -> dict[str, Any]:
     """Snapshot-shaped {stream: {"fields": ...}} with only the requested fields (COM thread)."""
@@ -776,8 +795,8 @@ def _table_fields_on_com(names: list[str] | None, cols: list[str],
             continue
         fields: dict[str, Any] = {}
         for c in cols:
-            child = _walk(o, c)
-            if child is None or child.ValueType == 0:
+            child = _leaf(_walk(o, c))
+            if child is None:
                 continue
             f: dict[str, Any] = {"v": child.Value}
             u = node_unit(child)
@@ -786,12 +805,9 @@ def _table_fields_on_com(names: list[str] | None, cols: list[str],
             fields[c] = f
         if basis:
             node = _walk(o, basis)
-            # composition may sit under a substream level (MIXED)
-            kids = list(iter_children(node)) if node is not None else []
-            if kids and all(k.ValueType == 0 for k in kids):
-                mixed = _walk(node, "MIXED")
-                kids = list(iter_children(mixed if mixed is not None else kids[0]))
-            comp = {k.Name: k.Value for k in kids if k.ValueType != 0}
+            mixed = _walk(node, "MIXED") if node is not None else None
+            kids = list(iter_children(mixed if mixed is not None else node))
+            comp = {k.Name: k.Value for k in kids if not _has_children(k)}
             if comp:
                 f = {"v": comp}
                 u = node_unit(kids[0])
