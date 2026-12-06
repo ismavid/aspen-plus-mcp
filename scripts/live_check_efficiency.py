@@ -108,6 +108,16 @@ def main() -> int:
         os.environ["ASPEN_MCP_SNAPSHOT"] = "1"
         snapshot.invalidate()
         new, t_new, e2 = _timed(read_streams)
+        r["snapshot_error_before_run"] = snapshot.last_error
+        # Direct export attempt, to see exactly what Aspen says before a run
+        def raw_export():
+            import tempfile
+            p = os.path.join(tempfile.gettempdir(), "live_check_raw.xml")
+            aspen.call(lambda: aspen._app.Export(snapshot.HAPEXP_SUMXML, p))
+            return {"exists": os.path.exists(p), "bytes": os.path.getsize(p) if os.path.exists(p) else 0,
+                    "head": snapshot._read_text(p)[:600] if os.path.exists(p) else ""}
+        r["raw_export_before_run"], _, r["raw_export_before_run_error"] = _timed(raw_export)
+        r["engine_is_running_before_run"], _, _ = _timed(lambda: aspen.call(lambda: aspen._app.Engine.IsRunning))
         _, t_warm, _ = _timed(read_streams)
         r["get_stream_all"] = {
             "old_s": t_old, "old_bytes": _size(old), "new_cold_s": t_new, "new_warm_s": t_warm,
@@ -148,9 +158,9 @@ def main() -> int:
             "after_add_s": t_c, "after_add_mentions_new_block": "ZZCHK" in str(c),
             "after_add_text": str(c)[:800]}
 
-        # 6. an ordinary error
+        # 6. an ordinary COM error (Aspen rejects the value), through the retry wrapper
         _, t, err = _timed(lambda: aspen.call(
-            lambda: aspen._app.Tree.FindNode(r"\Data\Blocks\NO_SUCH_BLOCK\Input\X").Value))
+            lambda: setattr(aspen._app.Tree.FindNode(r"\Data\Blocks\ZZCHK\Input\TEMP"), "Value", "not-a-number")))
         r["ordinary_error"] = {"s": t, "error": err}
     finally:
         _, t, err = _timed(tool_close_file)
@@ -163,6 +173,7 @@ def main() -> int:
     print(f"streams={r.get('size')}")
     print(f"get_stream all: old {g.get('old_s')} s / snapshot cold {g.get('new_cold_s')} s / warm {g.get('new_warm_s')} s; "
           f"bytes {g.get('old_bytes')} -> {g.get('new_bytes')}; snapshot used {g.get('snapshot_used')}; diffs {len(g.get('diffs') or [])}")
+    print(f"snapshot before run: error={r.get('snapshot_error_before_run')} raw={r.get('raw_export_before_run_error') or (r.get('raw_export_before_run') or {}).get('bytes')} engine_running={r.get('engine_is_running_before_run')}")
     print(f"get_streams: {r.get('get_streams')}")
     print(f"get_block all: full {bl.get('full_s')} s {bl.get('full_bytes')} B / summary {bl.get('summary_s')} s {bl.get('summary_bytes')} B")
     print(f"reinit_and_run: {r.get('reinit_and_run', {}).get('s')} s; after-run stream reads {r.get('get_stream_all_after_run_s')} s")

@@ -31,6 +31,7 @@ HAPEXP_SUMXML = 12  # HAPEXPType enum value, read from happ.tlb on V15
 _lock = threading.Lock()
 _gen = 0
 _memo: dict[str, tuple[int, Any]] = {}
+last_error: str | None = None  # why the last export failed, for tool messages
 
 
 def enabled() -> bool:
@@ -151,11 +152,16 @@ def _export() -> dict[str, Any]:
 
 def get() -> dict[str, Any] | None:
     """The current results snapshot, or None when it is off or unavailable."""
+    global last_error
     if not enabled():
+        last_error = "ASPEN_MCP_SNAPSHOT=0"
         return None
     try:
-        return memo("snapshot", _export)
-    except Exception:
+        snap = memo("snapshot", _export)
+        last_error = None
+        return snap
+    except Exception as exc:
+        last_error = f"{type(exc).__name__}: {exc}"
         return None
 
 

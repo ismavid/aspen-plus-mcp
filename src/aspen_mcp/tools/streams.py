@@ -712,8 +712,8 @@ def tool_get_streams(names: list[str] | None = None, fields: list[str] | None = 
     try:
         snap = snapshot.get()
         if snap is None:
-            return {"error": "results snapshot unavailable (no results yet, or "
-                             "ASPEN_MCP_SNAPSHOT=0); use get_stream per stream"}
+            return {"error": "results snapshot unavailable; use get_stream per stream",
+                    "reason": snapshot.last_error}
         streams = snap["streams"]
         wanted = list(names) if names else list(streams)
         missing = [n for n in wanted if n not in streams]
