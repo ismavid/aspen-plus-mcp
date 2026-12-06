@@ -128,7 +128,8 @@ def main() -> int:
         # 2. table
         tab, t, err = _timed(tool_get_streams)
         r["get_streams"] = {"s": t, "bytes": _size(tab), "error": err or (tab or {}).get("error"),
-                            "rows": len((tab or {}).get("streams", {}))}
+                            "rows": len((tab or {}).get("streams", {})),
+                            "read_from": (tab or {}).get("read_from")}
 
         # 3. blocks
         full, t_full, e1 = _timed(lambda: {b: tool_get_block(b, "full") for b in blocks})
@@ -144,6 +145,26 @@ def main() -> int:
         snapshot.invalidate()
         _, t, _ = _timed(read_streams)
         r["get_stream_all_after_run_s"] = t
+        # get_streams after the run: snapshot vs COM per-field fallback, same numbers?
+        snap_tab, t_s, _ = _timed(tool_get_streams)
+        os.environ["ASPEN_MCP_SNAPSHOT"] = "0"
+        com_tab, t_c, _ = _timed(tool_get_streams)
+        os.environ["ASPEN_MCP_SNAPSHOT"] = "1"
+        tdiffs = []
+        for n, row in ((snap_tab or {}).get("streams") or {}).items():
+            crow = ((com_tab or {}).get("streams") or {}).get(n, {})
+            for k, v in row.items():
+                cv = crow.get(k)
+                if isinstance(v, list) and isinstance(cv, list):
+                    if len(v) != len(cv) or not all(_same(a, b) for a, b in zip(v, cv)):
+                        tdiffs.append(f"{n}.{k}")
+                elif not _same(v, cv):
+                    tdiffs.append(f"{n}.{k}: snapshot={v!r} COM={cv!r}")
+        r["get_streams_after_run"] = {
+            "snapshot_s": t_s, "snapshot_bytes": _size(snap_tab), "com_s": t_c,
+            "com_bytes": _size(com_tab), "units_snapshot": (snap_tab or {}).get("units"),
+            "units_com": (com_tab or {}).get("units"), "diffs": tdiffs[:40],
+            "com_read_from": (com_tab or {}).get("read_from")}
 
         # 5. incomplete inputs
         a, t_a, _ = _timed(tool_find_incomplete_inputs)
@@ -174,7 +195,9 @@ def main() -> int:
     print(f"get_stream all: old {g.get('old_s')} s / snapshot cold {g.get('new_cold_s')} s / warm {g.get('new_warm_s')} s; "
           f"bytes {g.get('old_bytes')} -> {g.get('new_bytes')}; snapshot used {g.get('snapshot_used')}; diffs {len(g.get('diffs') or [])}")
     print(f"snapshot before run: error={r.get('snapshot_error_before_run')} raw={r.get('raw_export_before_run_error') or (r.get('raw_export_before_run') or {}).get('bytes')} engine_running={r.get('engine_is_running_before_run')}")
-    print(f"get_streams: {r.get('get_streams')}")
+    print(f"get_streams before run: {r.get('get_streams')}")
+    gs = r.get("get_streams_after_run", {})
+    print(f"get_streams after run: snapshot {gs.get('snapshot_s')} s {gs.get('snapshot_bytes')} B / COM {gs.get('com_s')} s; diffs {len(gs.get('diffs') or [])}")
     print(f"get_block all: full {bl.get('full_s')} s {bl.get('full_bytes')} B / summary {bl.get('summary_s')} s {bl.get('summary_bytes')} B")
     print(f"reinit_and_run: {r.get('reinit_and_run', {}).get('s')} s; after-run stream reads {r.get('get_stream_all_after_run_s')} s")
     print(f"find_incomplete: default {fi.get('default_s')} s / thorough {fi.get('thorough_s')} s; "

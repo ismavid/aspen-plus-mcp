@@ -710,17 +710,20 @@ def tool_get_streams(names: list[str] | None = None, fields: list[str] | None = 
     or None; component values are listed in the order of "components".
     """
     try:
-        snap = snapshot.get()
-        if snap is None:
-            return {"error": "results snapshot unavailable; use get_stream per stream",
-                    "reason": snapshot.last_error}
-        streams = snap["streams"]
-        wanted = list(names) if names else list(streams)
-        missing = [n for n in wanted if n not in streams]
         cols = [f.upper() for f in (fields or _TABLE_FIELDS)]
         basis = composition.upper() if composition else None
         if basis and basis not in _COMPOSITION_BASES:
             return {"error": f"composition must be one of {_COMPOSITION_BASES} or None"}
+        snap = snapshot.get()
+        read_from = "results snapshot"
+        if snap is None:
+            # Aspen refuses the export on a file that has not been run in this
+            # session; read just the requested fields over COM instead.
+            snap = {"streams": aspen.call(lambda: _table_fields_on_com(names, cols, basis))}
+            read_from = "COM (per field; results snapshot unavailable: %s)" % snapshot.last_error
+        streams = snap["streams"]
+        wanted = list(names) if names else list(streams)
+        missing = [n for n in wanted if n not in streams]
         units: dict[str, str] = {}
         components: list[str] | None = None
         rows: dict[str, Any] = {}
@@ -745,7 +748,7 @@ def tool_get_streams(names: list[str] | None = None, fields: list[str] | None = 
                 if f[basis].get("u"):
                     units[basis] = f[basis]["u"]
             rows[n] = row
-        out: dict[str, Any] = {"units": units, "streams": rows}
+        out: dict[str, Any] = {"units": units, "streams": rows, "read_from": read_from}
         if components:
             out["components"] = components
         if missing:
@@ -757,3 +760,43 @@ def tool_get_streams(names: list[str] | None = None, fields: list[str] | None = 
         return out
     except Exception as exc:
         return {"error": str(exc)}
+
+
+def _table_fields_on_com(names: list[str] | None, cols: list[str],
+                         basis: str | None) -> dict[str, Any]:
+    """Snapshot-shaped {stream: {"fields": ...}} with only the requested fields (COM thread)."""
+    from .units import iter_children, node_unit
+    tree = aspen._app.RootModel("")
+    snode = _walk(tree, "Data", "Streams")
+    all_names = list(names) if names else [c.Name for c in iter_children(snode)]
+    out: dict[str, Any] = {}
+    for n in all_names:
+        o = _walk(tree, "Data", "Streams", n, "Output")
+        if o is None:
+            continue
+        fields: dict[str, Any] = {}
+        for c in cols:
+            child = _walk(o, c)
+            if child is None or child.ValueType == 0:
+                continue
+            f: dict[str, Any] = {"v": child.Value}
+            u = node_unit(child)
+            if u:
+                f["u"] = u
+            fields[c] = f
+        if basis:
+            node = _walk(o, basis)
+            # composition may sit under a substream level (MIXED)
+            kids = list(iter_children(node)) if node is not None else []
+            if kids and all(k.ValueType == 0 for k in kids):
+                mixed = _walk(node, "MIXED")
+                kids = list(iter_children(mixed if mixed is not None else kids[0]))
+            comp = {k.Name: k.Value for k in kids if k.ValueType != 0}
+            if comp:
+                f = {"v": comp}
+                u = node_unit(kids[0])
+                if u:
+                    f["u"] = u
+                fields[basis] = f
+        out[n] = {"fields": fields}
+    return out

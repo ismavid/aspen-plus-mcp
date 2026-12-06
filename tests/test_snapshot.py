@@ -182,3 +182,12 @@ def test_input_complete_bits():
     assert _input_complete(Node(9345))          # ENABLED+UNRECONCILED+INPUT_COMPLETE+SUCCESS
     assert not _input_complete(Node(8192 + 64))  # INPUT_INCOMPLETE
     assert not _input_complete(Node(RuntimeError("no attr")))
+
+
+def test_get_streams_falls_back_to_com_fields(fake_aspen, monkeypatch):
+    from aspen_mcp.tools.streams import tool_get_streams
+    monkeypatch.setattr(snapshot, "get", lambda: None)
+    r = tool_get_streams(fields=["RES_TEMP", "RES_PRES"], composition=None)
+    assert r["read_from"].startswith("COM")
+    assert r["streams"]["3"] == {"RES_TEMP": 218.83, "RES_PRES": 16.0}
+    assert r["units"] == {"RES_TEMP": "F", "RES_PRES": "psia"}
