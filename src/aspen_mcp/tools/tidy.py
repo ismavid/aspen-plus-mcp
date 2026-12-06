@@ -6,11 +6,13 @@ stubs out of the block's port instead of nodes, separate pieces of the
 flowsheet kept apart). ELK is JavaScript, so this module implements the same
 layered steps in plain Python:
 
-1. recycle streams are found by a depth-first walk from the feed blocks and
+1. recycle streams are found by depth-first walks from the feed blocks (a few
+   fixed edge orders; the most compact result wins) and
    treated as backward edges (drawn in a lane under the process);
 2. each block gets a column = longest path from a feed block;
 3. blocks in a column are ordered by the barycenter of their neighbours
-   (a few down/up sweeps), starting from the current top-to-bottom order;
+   (a few down/up sweeps), starting from name order, so the result depends
+   only on the topology and tidying twice changes nothing;
 4. columns and rows get even spacing, each column centred on the main line;
    unconnected pieces are stacked below each other.
 
@@ -61,13 +63,13 @@ def plan_layout(blocks: dict[str, tuple[float, float]],
                 origin: tuple[float, float] | None = None) -> Plan:
     """Layered left-to-right placement.
 
-    blocks: {id: current (x, y)} (current order breaks ties so the result stays familiar).
+    blocks: {id: current (x, y)}; only the top-left corner is used (to keep the drawing in place).
     edges: [(stream, source block, destination block)] between blocks.
     gap_x / gap_y: free space between columns / between blocks in a column.
     extents: {id: (left, right, down, up)} reach of each block from its centre
       (from its port points; default DEFAULT_EXTENT on every side).
     feeds: blocks that take a feed from outside; the walk that finds recycles starts there.
-    origin: (left x, top y) of the result; default = current top-left corner.
+    origin: (left x, top y) of the drawn blocks; default = current top-left corner.
     """
     ext = {b: (extents or {}).get(b) or (DEFAULT_EXTENT,) * 4 for b in blocks}
     if not blocks:
@@ -75,41 +77,35 @@ def plan_layout(blocks: dict[str, tuple[float, float]],
     ids = sorted(blocks, key=lambda b: (blocks[b][0], -blocks[b][1], b))
     rank0 = {b: i for i, b in enumerate(ids)}
     edges = [(s, a, b) for s, a, b in edges if a in blocks and b in blocks and a != b]
-    out: dict[str, list[tuple[str, str]]] = {b: [] for b in ids}
-    indeg = {b: 0 for b in ids}
-    for s, a, b in edges:
-        out[a].append((s, b))
-        indeg[b] += 1
-    for b in ids:
-        out[b].sort(key=lambda e: (rank0[e[1]], e[0]))
-
-    # 1. cycle breaking: depth-first from blocks with no inlet from another block
-    recycles: set[str] = set()
-    state: dict[str, int] = {}          # 1 on stack, 2 done
+    # 1. cycle breaking. Depth-first walks from the feed blocks, tried with a few
+    # fixed edge orders, with and without first marking streams that run back
+    # towards the feeds; keep the most compact result (total columns spanned by
+    # all streams + number of recycles), then the one with fewer recycles. Nothing here depends on current positions, so tidying an
+    # already tidy drawing gives the same columns.
     feeds = feeds or set()
-    roots = [b for b in ids if b in feeds and indeg[b] == 0] + [b for b in ids if b in feeds] \
-        + [b for b in ids if indeg[b] == 0] + ids
-
-    def dfs(v: str) -> None:
-        stack = [(v, iter(out[v]))]
-        state[v] = 1
-        while stack:
-            node, it = stack[-1]
-            for s, w in it:
-                if state.get(w) == 1:
-                    recycles.add(s)
-                elif w not in state:
-                    state[w] = 1
-                    stack.append((w, iter(out[w])))
-                    break
-            else:
-                state[node] = 2
-                stack.pop()
-
-    for r in roots:
-        if r not in state:
-            dfs(r)
-    fwd = [(s, a, b) for s, a, b in edges if s not in recycles]
+    names = sorted(blocks)
+    dist = _feed_distance(names, edges, feeds)
+    orders = [lambda e: (e[1], e[0]),                       # by name
+              lambda e: (dist[e[1]], e[1], e[0]),           # nearest to the feeds first
+              lambda e: (-dist[e[1]], e[1], e[0]),          # farthest first (longest main line)
+              lambda e: (tuple(-ord(c) for c in e[1]), e[0])]
+    best = None
+    runs = [(key, rev, pre) for pre in (False, True) for rev in (False, True) for key in orders]
+    for k, (key, rev, pre_on) in enumerate(runs):
+        # pre_on: streams that run back towards the feeds are recycles first,
+        # then the walk breaks whatever loops remain
+        pre = {s_ for s_, a_, b_ in edges if dist[b_] < dist[a_]} if pre_on else set()
+        rec = pre | _dfs_recycles(names, [e for e in edges if e[0] not in pre], feeds, dist, key, rev)
+        fwd = [(s_, a_, b_) for s_, a_, b_ in edges if s_ not in rec]
+        col = _columns(names, fwd)
+        span = sum(abs(col[b_] - col[a_]) for _, a_, b_ in edges)
+        # a recycle must run back towards the feeds (a reactor is never drawn
+        # before the heater that feeds it); then the most compact drawing wins
+        forward_rec = sum(1 for s_, a_, b_ in edges if s_ in rec and dist[b_] > dist[a_])
+        score = (forward_rec, span + len(rec), len(rec), k)
+        if best is None or score < best[0]:
+            best = (score, rec, fwd, col)
+    _, recycles, fwd, col = best
 
     # connected pieces (all edges)
     par = {b: b for b in ids}
@@ -124,29 +120,24 @@ def plan_layout(blocks: dict[str, tuple[float, float]],
     pieces: dict[str, list[str]] = {}
     for b in ids:
         pieces.setdefault(find(b), []).append(b)
-    piece_list = sorted(pieces.values(), key=lambda p: min(rank0[b] for b in p))
+    piece_list = sorted(pieces.values(), key=lambda p: (-len(p), min(p)))   # biggest piece on top
 
-    # 2. columns: longest path over forward edges
     preds: dict[str, list[str]] = {b: [] for b in ids}
     succs: dict[str, list[str]] = {b: [] for b in ids}
     for _, a, b in fwd:
         preds[b].append(a)
         succs[a].append(b)
-    col: dict[str, int] = {}
-    order = _topo(ids, preds, succs, rank0)
-    for v in order:
-        col[v] = max((col[p] + 1 for p in preds[v]), default=0)
 
     # 3. ordering inside columns, per piece
-    left = origin[0] if origin else min(x for x, _ in blocks.values())
-    top = origin[1] if origin else max(y for _, y in blocks.values())
+    left = origin[0] if origin else min(blocks[b][0] - ext[b][0] for b in blocks)
+    top = origin[1] if origin else max(blocks[b][1] + ext[b][3] for b in blocks)
     positions: dict[str, tuple[float, float]] = {}
     piece_of = {b: k for k, p in enumerate(piece_list) for b in p}
     y_cursor = top
     for piece in piece_list:
         ncol = max(col[b] for b in piece) + 1
         layers: list[list[str]] = [[] for _ in range(ncol)]
-        for b in sorted(piece, key=lambda b: (-blocks[b][1], blocks[b][0], b)):
+        for b in sorted(piece):                    # from topology only: same input, same drawing
             layers[col[b]].append(b)
         for _ in range(4):
             for i in range(1, ncol):
@@ -154,7 +145,7 @@ def plan_layout(blocks: dict[str, tuple[float, float]],
             for i in range(ncol - 2, -1, -1):
                 _bary(layers[i], layers[i + 1], succs)
         # column x: widest reach of the previous column + gap + widest reach of this one
-        xs, x = [], left
+        xs, x = [], left + max(ext[b][0] for b in layers[0])
         for i, L in enumerate(layers):
             if i:
                 x += max(ext[b][1] for b in layers[i - 1]) + gap_x + max(ext[b][0] for b in L)
@@ -178,6 +169,74 @@ def plan_layout(blocks: dict[str, tuple[float, float]],
                 positions[b] = (round(xs[i], 6), round(y_cursor - top + rel[b], 6))
         y_cursor -= (top - bot) + PIECE_GAP
     return Plan(positions, col, sorted(recycles), piece_of)
+
+
+def _feed_distance(names, edges, feeds):
+    """Steps from the nearest block where the process starts."""
+    nxt: dict[str, list[str]] = {b: [] for b in names}
+    indeg = {b: 0 for b in names}
+    for _, a, b in edges:
+        nxt[a].append(b)
+        indeg[b] += 1
+    # where the process starts: fed blocks with no inlet from another block (a reactor
+    # that also takes boiler feed water is not a start), else any block without one
+    start = [b for b in names if b in feeds and indeg[b] == 0] \
+        or [b for b in names if indeg[b] == 0] or [b for b in names if b in feeds] or names[:1]
+    dist = {b: 0 for b in start}
+    queue = list(start)
+    while queue:
+        v = queue.pop(0)
+        for w in nxt[v]:
+            if w not in dist:
+                dist[w] = dist[v] + 1
+                queue.append(w)
+    far = max(dist.values(), default=0) + 1
+    return {b: dist.get(b, far) for b in names}
+
+
+def _dfs_recycles(names, edges, feeds, dist, key, reverse_roots=False) -> set[str]:
+    out: dict[str, list[tuple[str, str]]] = {b: [] for b in names}
+    indeg = {b: 0 for b in names}
+    for s, a, b in edges:
+        out[a].append((s, b))
+        indeg[b] += 1
+    for b in names:
+        out[b].sort(key=key)
+    roots = sorted(names, key=lambda b: (b not in feeds, indeg[b] > 0, dist[b],
+                                         tuple(-ord(c) for c in b) if reverse_roots else b))
+    recycles: set[str] = set()
+    state: dict[str, int] = {}          # 1 on the walk's path, 2 done
+    for r in roots:
+        if r in state:
+            continue
+        stack = [(r, iter(out[r]))]
+        state[r] = 1
+        while stack:
+            node, it = stack[-1]
+            for s, w in it:
+                if state.get(w) == 1:
+                    recycles.add(s)
+                elif w not in state:
+                    state[w] = 1
+                    stack.append((w, iter(out[w])))
+                    break
+            else:
+                state[node] = 2
+                stack.pop()
+    return recycles
+
+
+def _columns(names, fwd) -> dict[str, int]:
+    """Column = longest path from a block with no forward inlet."""
+    preds: dict[str, list[str]] = {b: [] for b in names}
+    succs: dict[str, list[str]] = {b: [] for b in names}
+    for _, a, b in fwd:
+        preds[b].append(a)
+        succs[a].append(b)
+    col: dict[str, int] = {}
+    for v in _topo(names, preds, succs, {b: i for i, b in enumerate(names)}):
+        col[v] = max((col[p] + 1 for p in preds[v]), default=0)
+    return col
 
 
 def _topo(ids, preds, succs, rank0):
