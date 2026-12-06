@@ -1051,13 +1051,13 @@ def create_server() -> FastMCP:
                                         units, points, basis, property_method)
 
     @tool()
-    def add_pure_analysis(name: str, prop: str, components: list[str], t_lower: float,
+    def add_pure_analysis(name: str, prop: str | list[str], components: list[str], t_lower: float,
                           t_upper: float, points: int = 11, t_units: str | None = None,
                           pressure: float = 1.0, p_units: str | None = None,
                           property_method: str | None = None,
                           phases: list[str] | None = None) -> str:
-        """Create a pure-component property analysis (prop e.g. CP, CPIG, DHVL, PL, RHO,
-        MU) over a temperature range at one pressure. phases: VAPOR, LIQUID, SOLID...
+        """Create a pure-component property analysis (prop: one or more of CP, CPIG, DHVL,
+        PL, RHO, MU...) over a temperature range at one pressure. phases: VAPOR, LIQUID, SOLID...
         (default LIQUID). t_units default: the file's unit set."""
         return tool_add_pure_analysis(name, prop, components, t_lower, t_upper, points,
                                       t_units, pressure, p_units, property_method,

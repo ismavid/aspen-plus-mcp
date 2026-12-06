@@ -42,7 +42,10 @@ def test_plan_pxy_and_validation():
 
 def test_plan_pure():
     p = pa.plan_pure("cpig", ["water"], 25, 200, points=8, t_units="C")
-    assert ("PUREPROP", "CPIG") in p["writes"] and ("COMPS", ["WATER"]) in p["rows"]
+    # live V15: the property is a UNITS row labelled CPIG; PUREPROP stays empty
+    assert p["labelled_rows"] == [("UNITS", ["CPIG"])] and ("COMPS", ["WATER"]) in p["rows"]
+    assert not any(w[0] == "PUREPROP" for w in p["writes"])
+    assert pa.plan_pure(["cp", "PL"], ["water"], 25, 200)["labelled_rows"] == [("UNITS", ["CP", "PL"])]
     names = [w[0] for w in p["writes"]]
     assert "VARVALUE" in names and "TVARVALUE" not in names   # live V15: PURE has no TVARVALUE
     with pytest.raises(SpecError):

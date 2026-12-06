@@ -104,77 +104,6 @@ def main() -> int:
             return aspen.call(impl)
         step(A, "existing_PURE-1_input", lambda: phase_flags(rf"{pa.FOLDER}\PURE-1\Input"))
 
-        def pure_diff_experiment():
-            """Build PURETST from plan_pure, diff it against the file's own PURE-1, then copy
-            PURE-1's differing inputs over one at a time, reading HAP_COMPSTATUS after each."""
-            def snap_input(inp):
-                out = {}
-                for c in pa._kids(inp):
-                    kids = pa._kids(c)
-                    try:
-                        val = c.Value
-                    except Exception as exc:
-                        val = f"<{type(exc).__name__}>"
-                    out[c.Name] = {"value": val if isinstance(val, (int, float, str, type(None))) else repr(val)[:40],
-                                   "rows": [k.Value for k in kids[:20]] if kids else None,
-                                   "row_names": [k.Name for k in kids[:20]] if kids else None}
-                return out
-
-            def impl():
-                folder = tree().FindNode(pa.FOLDER)
-                ref = pa._child(folder, "PURE-1")
-                res: dict[str, Any] = {"ref_status": ref.AttributeValue(12)}
-                ref_in = snap_input(pa._child(ref, "Input"))
-                res["ref_input"] = {k: v for k, v in ref_in.items() if v["value"] not in (None, "") or v["rows"]}
-                folder.Elements.Add("PURETST!PURE")
-                obj = pa._child(folder, "PURETST")
-                inp = pa._child(obj, "Input")
-                try:
-                    plan = pa.plan_pure("CP", [c1], 300, 400, t_units="K")
-                    for node, value in plan["writes"]:
-                        if isinstance(node, tuple):
-                            node = next((n for n in node if pa._child(inp, n) is not None), None)
-                            if node is None:
-                                continue
-                        pa._set(inp, [node], value)
-                    for vector, values in plan["rows"]:
-                        for v in values:
-                            i = pa._insert_row(inp, vector)
-                            pa._set(inp, [vector, i], v)
-                    res["tst_status"] = obj.AttributeValue(12)
-                    tst_in = snap_input(inp)
-                    diff = {k: {"ref": ref_in[k], "tst": tst_in.get(k)} for k in ref_in
-                            if ref_in[k] != tst_in.get(k)}
-                    res["diff"] = diff
-                    steps = []
-                    skip = {"COMPS", "TLOWER", "TUPPER", "TUNITLABEL", "TINCR", "DESCRIPTION", "HEADING"}
-                    for k, d in diff.items():
-                        if k in skip:
-                            continue
-                        r_ = d["ref"]
-                        try:
-                            if r_["rows"]:
-                                node = pa._child(inp, k)
-                                while node.Elements.Count < len(r_["rows"]):
-                                    node.Elements.InsertRow(0, node.Elements.Count)
-                                for i, v in enumerate(r_["rows"]):
-                                    if v is not None:
-                                        pa._set(inp, [k, i], v)
-                            elif r_["value"] not in (None, ""):
-                                pa._set(inp, [k], r_["value"])
-                            else:
-                                continue
-                            steps.append({"set": k, "to": r_["rows"] or r_["value"],
-                                          "status": obj.AttributeValue(12)})
-                        except Exception as exc:
-                            steps.append({"set": k, "error": str(exc)[:200]})
-                    res["copy_steps"] = steps
-                finally:
-                    folder.Elements.Remove("PURETST")
-                return res
-            return aspen.call(impl)
-        step(A, "pure_diff_experiment", pure_diff_experiment)
-
         step(A, "add_PURE1", lambda: pa.tool_add_pure_analysis("PURE1", "CP", [c1], 300, 400, t_units="K"))
         step(A, "add_PURE2", lambda: pa.tool_add_pure_analysis("PURE2", "PL", [c1, c2], 300, 400,
                                                                 t_units="K", phases=["LIQUID", "VAPOR"]))
@@ -182,6 +111,7 @@ def main() -> int:
         step(A, "status_after_add", lambda: aspen.call(lambda: {
             n: getattr(tree().FindNode(rf"{pa.FOLDER}\{n}"), "AttributeValue", lambda _: None)(12)
             for n in ("PURE1", "PURE2", "TXY1")}))
+        step(A, "pure1_units", lambda: find(rf"{pa.FOLDER}\PURE1\Input\UNITS", 1, 10))
         step(A, "run", tool_reinit_and_run)
         ok = True
         for n in ("PURE1", "PURE2", "TXY1"):

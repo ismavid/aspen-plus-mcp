@@ -9,8 +9,11 @@ COM layout, probed on V15 (2026-11-21):
   OPT_CPTINCR=POINT, CLOWER, CUPPER, CNPOINT, then the fixed variable:
   PVARVALUE=LIST + PUNITLABEL + PLIST\\#i rows (Txy), or TVARVALUE/TUNITLABEL/
   TLIST (Pxy). Optional OPSETNAME (property method).
-* PURE Input: PUREPROP (CP, CPIG, DHVL, PL, ...), COMPS\\#i, TVARVALUE=RANGE with
-  TLOWER/TUPPER/TNPOINT, PVARVALUE=LIST with PLIST.
+* PURE Input: the properties are the row labels of the UNITS vector (row value =
+  unit, blank for the default); PUREPROP is not used (a working GUI analysis
+  leaves it empty, and setting only PUREPROP leaves the input incomplete).
+  COMPS\\#i, VARVALUE=RANGE with TLOWER/TUPPER/TNPOINT, PVARVALUE=LIST with PLIST,
+  and at least one <PHASE>_PHASE=YES.
 * After a run: Output\\PROP_DATA\\<PROP>\\<phase or comp>\\...\\<row>, rows "1".."n".
 * Live V15: an analysis with incomplete input (HAP_COMPSTATUS bit 64) stops
   every property analysis from running; PURE needs at least one <PHASE>_PHASE=YES.
@@ -100,7 +103,7 @@ def _phases(phases: Any) -> list[str]:
     return out
 
 
-def plan_pure(prop: str, components: list[str], t_lower: float, t_upper: float,
+def plan_pure(prop: str | list[str], components: list[str], t_lower: float, t_upper: float,
               points: int = 11, t_units: str | None = None, pressure: float = 1.0,
               p_units: str | None = None, property_method: str | None = None,
               phases: Any = ("LIQUID",)) -> dict[str, Any]:
@@ -112,8 +115,11 @@ def plan_pure(prop: str, components: list[str], t_lower: float, t_upper: float,
         raise SpecError("t_lower must be below t_upper.")
     # PURE uses VARVALUE for the temperature selector (TVARVALUE exists only in BINARY).
     # Bound names are given as alternatives; the first one Aspen has is written.
-    writes: list[tuple[Any, Any]] = [("PUREPROP", str(prop).strip().upper()),
-                                     (("TVARNAME",), "TEMP"), ("VARVALUE", "RANGE"),
+    props = [str(p).strip().upper() for p in ([prop] if isinstance(prop, str) else prop or [])
+             if str(p).strip()]
+    if not props:
+        raise SpecError("Give at least one property (e.g. CP, PL, RHO).")
+    writes: list[tuple[Any, Any]] = [(("TVARNAME",), "TEMP"), ("VARVALUE", "RANGE"),
                                      (("TLOWER", "LOWER"), float(t_lower)),
                                      (("TUPPER", "UPPER"), float(t_upper)),
                                      (("OPT_TPTINCR", "OPT_PTINCR", "OPT_CPTINCR"), "POINT"),
@@ -126,7 +132,9 @@ def plan_pure(prop: str, components: list[str], t_lower: float, t_upper: float,
     writes += [(f"{p}_PHASE", "YES") for p in phase_list]
     if property_method:
         writes.append(("OPSETNAME", str(property_method).upper()))
-    return {"type": "PURE", "writes": writes, "rows": [("COMPS", comps), ("PLIST", [float(pressure)])]}
+    return {"type": "PURE", "writes": writes,
+            "rows": [("COMPS", comps), ("PLIST", [float(pressure)])],
+            "labelled_rows": [("UNITS", props)]}
 
 
 # ── results ──────────────────────────────────────────────────────────────
@@ -270,6 +278,9 @@ def _create(name: str, plan: dict[str, Any]) -> str:
                 for v in values:
                     i = _insert_row(inp, vector)
                     _set(inp, [vector, i], v)
+            for vector, labels in plan.get("labelled_rows", []):
+                for label in labels:               # value left blank = default unit
+                    _insert_row(inp, vector, label)
             if input_state(_child(folder, name)) == "incomplete":
                 raise SpecError("Aspen marks the analysis input incomplete, so it was removed "
                                 "(an incomplete analysis stops every property analysis from running).")
@@ -291,7 +302,7 @@ def tool_add_binary_analysis(name: str, comp1: str, comp2: str, kind: str = "TXY
         return f"Error: {exc}"
 
 
-def tool_add_pure_analysis(name: str, prop: str, components: list[str], t_lower: float,
+def tool_add_pure_analysis(name: str, prop: str | list[str], components: list[str], t_lower: float,
                            t_upper: float, points: int = 11, t_units: str | None = None,
                            pressure: float = 1.0, p_units: str | None = None,
                            property_method: str | None = None, phases: Any = ("LIQUID",)) -> str:
@@ -317,6 +328,9 @@ def tool_get_property_analysis(name: str) -> dict:
             n = _child(inp, k) if inp is not None else None
             if n is not None and n.Value is not None:
                 info[k] = n.Value
+        props = [c.Name for c in _kids(_child(inp, "UNITS"))] if inp is not None else []
+        if props:
+            info["PROPERTIES"] = props
         pd = obj.FindNode(r"Output\PROP_DATA")
         table = flatten_table(pd) if pd is not None else {}
         if not table:
