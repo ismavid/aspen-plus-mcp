@@ -12,6 +12,8 @@ COM layout, probed on V15 (2026-11-21):
 * PURE Input: PUREPROP (CP, CPIG, DHVL, PL, ...), COMPS\\#i, TVARVALUE=RANGE with
   TLOWER/TUPPER/TNPOINT, PVARVALUE=LIST with PLIST.
 * After a run: Output\\PROP_DATA\\<PROP>\\<phase or comp>\\...\\<row>, rows "1".."n".
+  Seen live with several analyses: PROP_DATA empty and the table under
+  Output\\"Prop Data"; the reader tries both.
 """
 
 from __future__ import annotations
@@ -110,6 +112,56 @@ def _row_key(name: str) -> int | None:
         return None
 
 
+def _kids(n: Any) -> list:
+    """Children of a COM node by position; falls back to the row label when
+    Elements(i) gives nothing (seen on V15 Output folders such as "Prop Data")."""
+    out = []
+    try:
+        els = n.Elements
+    except Exception:
+        return out
+    try:
+        count = int(els.Count)
+    except Exception:
+        count = None
+    for i in range(count if count is not None else 10000):
+        c = None
+        try:
+            c = els(i)
+        except Exception:
+            if count is None:
+                break
+        if c is None:
+            try:
+                c = els(els.Label(0, i))
+            except Exception:
+                c = None
+        if c is None:
+            if count is None:
+                break
+            continue
+        out.append(c)
+    return out
+
+
+RESULT_NODES = ("PROP_DATA", "Prop Data")
+
+
+def find_results(output: Any) -> tuple[Any, dict[str, list]]:
+    """First Output child among RESULT_NODES whose table has rows: (node, table)."""
+    for name in RESULT_NODES:
+        try:
+            node = output.Elements(name)
+        except Exception:
+            node = None
+        if node is None:
+            continue
+        table = flatten_table(node)
+        if table:
+            return node, table
+    return None, {}
+
+
 def flatten_table(prop_data: Any) -> dict[str, list]:
     """PROP_DATA subtree -> {"TEMP TOTAL": [...], "KVL TOTAL TOLUENE": [...], ...}.
 
@@ -117,17 +169,7 @@ def flatten_table(prop_data: Any) -> dict[str, list]:
     """
     cols: dict[str, dict[int, Any]] = {}
 
-    def kids(n):
-        out = []
-        for i in range(10000):
-            try:
-                c = n.Elements(i)
-            except Exception:
-                break
-            if c is None:
-                break
-            out.append(c)
-        return out
+    kids = _kids
 
     def walk(n, path):
         ch = kids(n)
@@ -240,10 +282,11 @@ def tool_get_property_analysis(name: str) -> dict:
             n = _child(inp, k) if inp is not None else None
             if n is not None and n.Value is not None:
                 info[k] = n.Value
-        pd = obj.FindNode(r"Output\PROP_DATA")
+        out = _child(obj, "Output")
+        pd, table = find_results(out) if out is not None else (None, {})
         if pd is None:
-            return {**info, "error": "No results yet. Run the simulation first."}
-        table = flatten_table(pd)
+            return {**info, "error": "No results for this analysis. Run the simulation first; "
+                                     "if it ran, check get_run_messages."}
         comps = [info[k] for k in ("COMP1", "COMP2") if k in info]
         add_vapor_fractions(table, comps)
         units = {}

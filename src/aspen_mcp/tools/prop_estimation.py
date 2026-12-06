@@ -118,6 +118,20 @@ def tool_get_estimation_results(component: str | None = None) -> dict:
         return {"error": str(exc)}
 
 
+def set_method_cell(row: Any, method: str) -> None:
+    """Write the method into cell 0 of a METHODU\\<PARAM>\\<COMP> row.
+
+    Live V15: Elements("#0") does not find the cell by its display name, and an
+    existing row already holds cell 0 (a reloaded file or an earlier call), so
+    inserting another cell shifts the old one to #1. Address the cell by position
+    and insert only into an empty row.
+    """
+    els = row.Elements
+    if els.Count == 0:
+        els.InsertRow(0, 0)
+    _set(row, [0], method)
+
+
 def tool_set_estimation_method(component: str, param: str, method: str = "DEFINITI") -> str:
     """Estimate one pure constant (e.g. ZC of DES-OXAC by DEFINITI) and turn UNCHOICE on."""
     from ..com_bridge import aspen
@@ -131,17 +145,15 @@ def tool_set_estimation_method(component: str, param: str, method: str = "DEFINI
         vec = inp.FindNode(rf"METHODU\{prm}")
         if vec is None:
             raise SpecError(f"Aspen has no estimation method table for {prm}.")
-        if _child(vec, comp) is None:
+        row = _child(vec, comp)
+        if row is None:
             n = vec.Elements.Count
             vec.Elements.InsertRow(0, n)
             vec.Elements.SetLabel(0, n, False, comp)
-        row = _child(vec, comp)
-        if row is not None and _child(row, "#0") is None:
-            try:                         # an existing row may have no "#0" cell after a reload
-                row.Elements.InsertRow(0, 0)
-            except Exception:
-                pass
-        _set(inp, ["METHODU", prm, comp, "#0"], meth)
+            row = _child(vec, comp)
+        if row is None:
+            raise SpecError(f"Aspen did not add {comp} to the {prm} method table.")
+        set_method_cell(row, meth)
         notes = []
         un = _child(inp, "UNCHOICE")
         if un is not None and str(un.Value or "").upper() != "YES":
@@ -285,6 +297,34 @@ def _value_columns(value_node: Any) -> list[str]:
     return cols
 
 
+def write_value_rows(inp: Any, rows: list[list[Any]]) -> int:
+    """Write rows into a data set's VALUE table (point, column, column); return its old row count.
+
+    Live V15: a new MIXTURE set already has point row 0, and InsertRow(0, 0) is
+    refused ("Insert is not allowed in this dimension"). Fill the rows that exist,
+    then append at the end. If Aspen refuses the append, write STATESPEC back to
+    itself (it rebuilds the table) and append again.
+    """
+    value = _child(inp, "VALUE")
+    before = value.Elements.RowCount(0)
+    for i in range(before, len(rows)):
+        try:
+            value.Elements.InsertRow(0, value.Elements.RowCount(0))
+        except Exception:
+            ss = _child(inp, "STATESPEC")
+            if ss is None:
+                raise
+            _set(inp, ["STATESPEC"], ss.Value)
+            value = _child(inp, "VALUE")
+            value.Elements.InsertRow(0, value.Elements.RowCount(0))
+    els = value.Elements
+    for i, row in enumerate(rows):
+        for c, v in enumerate(row):
+            if v is not None:
+                els.Item(i, c, c).Value = v
+    return before
+
+
 def tool_add_regression_data(name: str, components: list[str], points: list[list[Any]] | None = None,
                              std_dev: list[Any] | None = None, statespec: str = "TPXY",
                              data_type: str = "EQUILIBRIUM") -> dict:
@@ -325,16 +365,16 @@ def tool_add_regression_data(name: str, components: list[str], points: list[list
         sd = std_dev or ["0.1"] * len(cols)
         check_points([sd], len(cols))
         rows = [sd] + list(points)          # point 0 is the standard-deviation row
-        for i, row in enumerate(rows):
-            value.Elements.InsertRow(0, i)
-            for c, v in enumerate(row):     # cell (point, column, column)
-                if v is not None:
-                    value.Elements.Item(i, c, c).Value = v
+        before = write_value_rows(inp, rows)
         use = _child(inp, "USE")
         for i in range(len(rows)):
             if _child(use, i) is None:
-                use.Elements.InsertRow(0, i)
+                use.Elements.InsertRow(0, use.Elements.Count)
             _set(inp, ["USE", i], "STD-DEV" if i == 0 else "DATA")
+        extra = before - len(rows)
+        if extra > 0:
+            return {"data_set": nm, "columns": cols, "points": len(points),
+                    "note": f"{extra} older point row(s) after these were left as they were."}
         return {"data_set": nm, "columns": cols, "points": len(points)}
     try:
         return aspen.call(impl)

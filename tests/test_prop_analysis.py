@@ -68,3 +68,35 @@ def test_flatten_table_and_vapour_fraction():
 def test_analysis_tools_registered_as_writes():
     from aspen_mcp import safety
     assert {"add_binary_analysis", "add_pure_analysis"} <= safety.WRITE_TOOLS
+
+
+class _LabelOnly:
+    """Elements(i) gives None; the child is reachable by its row label (seen on V15)."""
+    def __init__(self, name, kids):
+        self.Name, self.Value, self._k = name, None, list(kids)
+        node = self
+
+        class Els:
+            Count = property(lambda s: len(node._k))
+
+            def __call__(s, key):
+                if isinstance(key, int):
+                    return None
+                return next(k for k in node._k if k.Name == key)
+
+            def Label(s, dim, i):
+                return node._k[i].Name
+        self.Elements = Els()
+
+
+def test_results_found_under_prop_data_folder_when_prop_data_empty():
+    table = _LabelOnly("Prop Data", [N("TEMP", kids=[N("TOTAL", kids=rows([100.0, 101.0]))])])
+    out = N("Output", kids=[N("PROP_DATA"), table])
+    node, t = pa.find_results(out)
+    assert node is table and t == {"TEMP TOTAL": [100.0, 101.0]}
+
+
+def test_results_prefer_prop_data_when_filled():
+    pd = N("PROP_DATA", kids=[N("CP", kids=[N("WATER", kids=rows([75.3]))])])
+    node, t = pa.find_results(N("Output", kids=[pd]))
+    assert node is pd and t == {"CP WATER": [75.3]}
