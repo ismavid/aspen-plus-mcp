@@ -63,6 +63,40 @@ def collect_values_and_units(node: Any, max_keys: int = 80) -> tuple[dict[str, A
     return values, units
 
 
+def read_set_scalars(node: Any) -> tuple[dict[str, Any], dict[str, str]]:
+    """Like collect_values_and_units, but bulk and only for values that are set.
+
+    Reads all names (IHNodeCol.ItemName) and all values (IHNodeCol.Values)
+    in bulk, about 8x faster than touching every child (lab PC, V15), then
+    asks for the unit only of numeric values. Falls back to the
+    child-by-child read when the collection has no bulk interface.
+    """
+    try:
+        col = node.Elements
+        n = col.Count
+        names = [col.ItemName(i, 0) for i in range(n)]
+        vals = tuple(col.Values)
+        if len(vals) != n:
+            raise ValueError("Values length mismatch")
+    except Exception:
+        values, units = collect_values_and_units(node)
+        return {k: v for k, v in values.items() if v not in (None, "")}, units
+    values: dict[str, Any] = {}
+    units: dict[str, str] = {}
+    for i, (name, v) in enumerate(zip(names, vals)):
+        if v is None or v == "" or name in SKIP_KEYS:
+            continue
+        values[name] = v
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            try:
+                u = node_unit(col.Item(i))
+            except Exception:
+                u = None
+            if u:
+                units[name] = u
+    return values, units
+
+
 def read_unit_set(tree: Any) -> dict[str, str]:
     """Best-effort read of the global input/output unit sets (e.g. ENG, SI, METCBAR)."""
     found: dict[str, str] = {}

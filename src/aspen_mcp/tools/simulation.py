@@ -88,6 +88,10 @@ def _check_feeds_before_run() -> str | None:
             streams_node = _walk(tree, "Data", "Streams")
             if streams_node is None:
                 return None
+            # One walk over all ports (cached), instead of one per stream.
+            from .streams import cached_block_ports
+            out_streams = {st for p in cached_block_ports() if "(OUT)" in p["name"]
+                           for st in p["streams"]}
             issues = []
             for i in range(500):
                 try:
@@ -97,38 +101,8 @@ def _check_feeds_before_run() -> str | None:
                 if s is None:
                     break
                 sname = s.Name
-                # Check if this stream is on any block's output port
-                is_output = False
-                blks = _walk(tree, "Data", "Blocks")
-                if blks is not None:
-                    for bi in range(500):
-                        try:
-                            b2 = blks.Elements(bi)
-                        except Exception:
-                            break
-                        if b2 is None:
-                            break
-                        ports_node = _walk(tree, "Data", "Blocks", b2.Name, "Ports")
-                        if ports_node is not None:
-                            for pi in range(50):
-                                try:
-                                    port = ports_node.Elements(pi)
-                                except Exception:
-                                    break
-                                if port is None:
-                                    break
-                                if "(OUT)" in port.Name:
-                                    for ei in range(port.Elements.Count):
-                                        try:
-                                            if port.Elements.Item(ei).Name == sname:
-                                                is_output = True
-                                                break
-                                        except Exception:
-                                            pass
-                                if is_output:
-                                    break
-                        if is_output:
-                            break
+                # A stream on any block's outlet port is not a feed.
+                is_output = sname in out_streams
                 if is_output:
                     continue
                 def _val(var):
@@ -225,12 +199,8 @@ def tool_run() -> str:
         if feed_ok:
             return feed_ok
         secs = aspen.run()
-        report = aspen.call(lambda: _get_convergence_report())
-        result = f"Simulation run completed in {secs} s.\n\n" + (report or "")
-        warning = _check_all_uncalculated()
-        if warning:
-            result += "\n\n" + warning
-        return result
+        report = aspen.call(lambda: _get_convergence_report(compact=True))
+        return f"Simulation run completed in {secs} s.\n\n" + (report or "")
     except Exception as exc:
         exc_str = str(exc)
         if "RPC" in exc_str or chr(26381) in exc_str:
@@ -289,12 +259,8 @@ def tool_reinit_and_run() -> str:
         if feed_ok:
             return feed_ok
         secs = aspen.reinit_and_run()
-        report = aspen.call(lambda: _get_convergence_report())
-        result = f"Simulation reinitialized and run completed in {secs} s.\n\n" + (report or "")
-        warning = _check_all_uncalculated()
-        if warning:
-            result += "\n\n" + warning
-        return result
+        report = aspen.call(lambda: _get_convergence_report(compact=True))
+        return f"Simulation reinitialized and run completed in {secs} s.\n\n" + (report or "")
     except Exception as exc:
         exc_str = str(exc)
         if "RPC" in exc_str or chr(26381) in exc_str:

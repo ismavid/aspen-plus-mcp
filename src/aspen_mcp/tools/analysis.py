@@ -281,8 +281,13 @@ def _param_diagnostics(tree, block_name: str, max_lines: int = 10) -> list[str]:
     
     return result
 
-def _get_convergence_report() -> str:
-    """Build a convergence report from current simulation state (on COM thread)."""
+def _get_convergence_report(compact: bool = False) -> str:
+    """Build a convergence report from current simulation state (on COM thread).
+
+    compact=True lists only blocks with a problem (BLKSTAT not 0/1, PROPSTAT
+    not 0, or a BLKMSG) and one count line for the rest.
+    """
+    n_ok = 0
     tree = aspen._app.RootModel("")
     lines: list[str] = []
     blocks_node = _walk(tree, "Data", "Blocks")
@@ -313,7 +318,16 @@ def _get_convergence_report() -> str:
                 msg += f"  PROPSTAT={propstat.Value}"
             if blkmsg is not None and blkmsg.Value:
                 msg += f"  BLKMSG={blkmsg.Value}"
+            healthy = ((blkstat is None or blkstat.Value in (0, 1, None))
+                       and (propstat is None or propstat.Value in (0, None))
+                       and not (blkmsg is not None and blkmsg.Value))
+            if compact and healthy:
+                n_ok += 1
+                continue
             block_lines.append(msg)
+        if compact:
+            lines.append(f"Blocks OK: {n_ok} of {n_ok + len(block_lines)}"
+                         + ("" if block_lines else " (all blocks converged)"))
         if block_lines:
             lines.append("Block convergence status:")
             lines.extend(block_lines)
@@ -524,7 +538,23 @@ def tool_set_tear_estimate(stream_name: str, temp: float | None = None,
 # --- find_incomplete_inputs --------------------------------------------------
 
 
-def tool_find_incomplete_inputs() -> str:
+HAP_COMPSTATUS = 12          # HAPAttributeNumber (happ.tlb, V15)
+HAP_INPUT_INCOMPLETE = 64    # HAPCompStatusCode bits
+HAP_INPUT_COMPLETE = 128
+
+
+def _input_complete(node) -> bool:
+    """True when Aspen itself marks *node*'s input complete (HAP_COMPSTATUS).
+
+    Unknown or unreadable status counts as not complete, so the node is scanned."""
+    try:
+        status = int(node.AttributeValue(HAP_COMPSTATUS))
+    except Exception:
+        return False
+    return bool(status & HAP_INPUT_COMPLETE) and not status & HAP_INPUT_INCOMPLETE
+
+
+def tool_find_incomplete_inputs(thorough: bool = False) -> str:
     """Scan the simulation for incomplete input nodes.
 
     Uses smart categorization per block type:
@@ -540,6 +570,7 @@ def tool_find_incomplete_inputs() -> str:
                 return "No Blocks node found"
 
             results = []
+            skipped: list[str] = []
             for bi in range(500):
                 try:
                     blk = blks.Elements(bi)
@@ -548,6 +579,9 @@ def tool_find_incomplete_inputs() -> str:
                 if blk is None:
                     break
                 blk_name = blk.Name
+                if not thorough and _input_complete(blk):
+                    skipped.append(blk_name)
+                    continue
                 blk_type = _get_block_type(tree, blk_name)
 
                 critical, irrelevant, optional, mode_info = _categorize_block_params(tree, blk_name)
@@ -587,11 +621,14 @@ def tool_find_incomplete_inputs() -> str:
                 results.append("")
 
             util_lines = _check_utilities_completeness(tree)
+            note = ("" if not skipped else
+                    f"\n(Aspen marks input complete for {len(skipped)} block(s), not scanned: "
+                    + ", ".join(skipped) + ". Use thorough=True to list their optional params.)")
             if not results and not util_lines:
-                return "All inputs appear complete."
+                return "All inputs appear complete." + note
             if util_lines:
                 results = util_lines + results
-            return "Params likely needing input:\n" + "\n".join(results).rstrip("\n\n")
+            return ("Params likely needing input:\n" + "\n".join(results).rstrip("\n\n")) + note
         return aspen.call(impl)
     except Exception as exc:
         return f"Error: {exc}"

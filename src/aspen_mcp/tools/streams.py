@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..com_bridge import aspen
+from .. import snapshot
 from .connectivity import stream_connections
 from .units import SKIP_KEYS, collect_values_and_units, read_unit_set
 
@@ -104,6 +105,43 @@ def tool_list_all_streams() -> list[str]:
         return [f"Error: {exc}"]
 
 
+def cached_block_ports() -> list[dict]:
+    """All block ports, walked once per model state (on COM thread).
+
+    The walk touches every port of every block, so it is cached until the
+    next write tool (see snapshot.memo)."""
+    return snapshot.memo("ports", lambda: _get_block_ports_on_com() or [])
+
+
+def _stream_from_snapshot(name: str, snap: dict) -> dict[str, Any] | None:
+    entry = snap["streams"].get(name)
+    if entry is None:
+        return None
+    fields = entry["fields"]
+    result: dict[str, Any] = {"name": name}
+    units: dict[str, str] = {}
+    values, value_units = snapshot.scalars(fields)
+    for k in _STREAM_RESULT_KEYS + _STREAM_META_KEYS:
+        if k in values:
+            result[k.lower()] = values[k]
+            if k in value_units:
+                units[k.lower()] = value_units[k]
+    remaining = {k: v for k, v in values.items()
+                 if k not in _STREAM_RESULT_KEYS + _STREAM_META_KEYS and k not in SKIP_KEYS}
+    if remaining:
+        result["output"] = remaining
+        for k in remaining:
+            if k in value_units:
+                units[k] = value_units[k]
+    for phase_key, out_key in (("X", "mole_frac_liq"), ("Y", "mole_frac_vap")):
+        v = fields.get(phase_key, {}).get("v")
+        if isinstance(v, dict) and any(x for x in v.values()):
+            result[out_key] = v
+    result["units"] = units
+    result["read_from"] = "results snapshot"
+    return result
+
+
 def tool_get_stream(name: str) -> dict[str, Any]:
     """Read stream properties — temperature, pressure, flows, and composition.
 
@@ -121,6 +159,25 @@ def tool_get_stream(name: str) -> dict[str, Any]:
                     "role": "internal" | "feed" | "product" | "unconnected"}
     """
     try:
+        snap = snapshot.get()
+        fast = _stream_from_snapshot(name, snap) if snap else None
+        if fast is not None:
+            def extras():
+                unit_set = read_unit_set(aspen._app.RootModel(""))
+                try:
+                    conn = stream_connections(cached_block_ports(), name)
+                    return unit_set, conn, None
+                except Exception as exc:
+                    return unit_set, None, str(exc)
+            unit_set, conn, conn_err = aspen.call(extras)
+            if unit_set:
+                fast["unit_set"] = unit_set
+            if conn is not None:
+                fast["connections"] = conn
+            else:
+                fast["connections_error"] = conn_err
+            return fast
+
         def impl():
             result: dict[str, Any] = {"name": name}
             units: dict[str, str] = {}
@@ -151,7 +208,7 @@ def tool_get_stream(name: str) -> dict[str, Any]:
                 result["unit_set"] = unit_set
 
             try:
-                ports = _get_block_ports_on_com() or []
+                ports = cached_block_ports()
                 result["connections"] = stream_connections(ports, name)
             except Exception as exc:
                 result["connections_error"] = str(exc)
@@ -636,3 +693,126 @@ def tool_list_block_ports(block_name: str) -> str:
         return aspen.call(impl)
     except Exception as exc:
         return f"Error: {exc}"
+
+
+_TABLE_FIELDS = ["TEMP_OUT", "PRES_OUT", "VFRAC_OUT", "MOLEFLMX", "MASSFLMX", "VOLFLMX",
+                 "SOURCE", "DESTINATION"]
+_COMPOSITION_BASES = ("MOLEFRAC", "MASSFRAC", "MOLEFLOW", "MASSFLOW")
+
+
+def tool_get_streams(names: list[str] | None = None, fields: list[str] | None = None,
+                     composition: str | None = "MOLEFRAC") -> dict[str, Any]:
+    """Stream table for many streams in one call, from the results snapshot.
+
+    Units are given once per field. *fields* are Aspen result names
+    (default: T, P, vapor fraction, mole/mass/volume flow, source,
+    destination). *composition* is MOLEFRAC, MASSFRAC, MOLEFLOW, MASSFLOW
+    or None; component values are listed in the order of "components".
+    """
+    try:
+        cols = [f.upper() for f in (fields or _TABLE_FIELDS)]
+        basis = composition.upper() if composition else None
+        if basis and basis not in _COMPOSITION_BASES:
+            return {"error": f"composition must be one of {_COMPOSITION_BASES} or None"}
+        snap = snapshot.get()
+        read_from = "results snapshot"
+        if snap is None:
+            # Aspen refuses the export on a file that has not been run in this
+            # session; read just the requested fields over COM instead.
+            snap = {"streams": aspen.call(lambda: _table_fields_on_com(names, cols, basis))}
+            read_from = "COM (per field; results snapshot unavailable: %s)" % snapshot.last_error
+        streams = snap["streams"]
+        wanted = list(names) if names else list(streams)
+        missing = [n for n in wanted if n not in streams]
+        units: dict[str, str] = {}
+        components: list[str] | None = None
+        rows: dict[str, Any] = {}
+        unknown: set[str] = set()
+        for n in wanted:
+            if n not in streams:
+                continue
+            f = streams[n]["fields"]
+            row: dict[str, Any] = {}
+            for c in cols:
+                if c not in f:
+                    unknown.add(c)
+                    continue
+                row[c] = f[c].get("v")
+                if f[c].get("u"):
+                    units[c] = f[c]["u"]
+            if basis and basis in f and isinstance(f[basis].get("v"), dict):
+                comp = f[basis]["v"]
+                if components is None:
+                    components = list(comp)
+                row[basis] = [comp.get(k) for k in components]
+                if f[basis].get("u"):
+                    units[basis] = f[basis]["u"]
+            rows[n] = row
+        out: dict[str, Any] = {"units": units, "streams": rows, "read_from": read_from}
+        if components:
+            out["components"] = components
+        if missing:
+            out["not_in_snapshot"] = missing
+        if unknown:
+            some = next(iter(streams.values()))["fields"] if streams else {}
+            out["unknown_fields"] = sorted(unknown)
+            out["available_fields"] = sorted(some)
+        return out
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+def _has_children(node: Any) -> bool:
+    try:
+        return node.Elements.Count > 0
+    except Exception:
+        return False
+
+
+def _leaf(node: Any) -> Any:
+    """The value node for a result field: stream results such as TEMP_OUT are
+    indexed by substream in the COM tree (TEMP_OUT\\MIXED), and the indexed
+    node's own Value is not the result."""
+    for _ in range(3):
+        if node is None or not _has_children(node):
+            return node
+        mixed = _walk(node, "MIXED")
+        node = mixed if mixed is not None else None
+    return None
+
+
+def _table_fields_on_com(names: list[str] | None, cols: list[str],
+                         basis: str | None) -> dict[str, Any]:
+    """Snapshot-shaped {stream: {"fields": ...}} with only the requested fields (COM thread)."""
+    from .units import iter_children, node_unit
+    tree = aspen._app.RootModel("")
+    snode = _walk(tree, "Data", "Streams")
+    all_names = list(names) if names else [c.Name for c in iter_children(snode)]
+    out: dict[str, Any] = {}
+    for n in all_names:
+        o = _walk(tree, "Data", "Streams", n, "Output")
+        if o is None:
+            continue
+        fields: dict[str, Any] = {}
+        for c in cols:
+            child = _leaf(_walk(o, c))
+            if child is None:
+                continue
+            f: dict[str, Any] = {"v": child.Value}
+            u = node_unit(child)
+            if u:
+                f["u"] = u
+            fields[c] = f
+        if basis:
+            node = _walk(o, basis)
+            mixed = _walk(node, "MIXED") if node is not None else None
+            kids = list(iter_children(mixed if mixed is not None else node))
+            comp = {k.Name: k.Value for k in kids if not _has_children(k)}
+            if comp:
+                f = {"v": comp}
+                u = node_unit(kids[0])
+                if u:
+                    f["u"] = u
+                fields[basis] = f
+        out[n] = {"fields": fields}
+    return out
