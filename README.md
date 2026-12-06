@@ -51,6 +51,11 @@ from scratch and run with `PER_ERROR = 0`, product at 99.84 wt% benzyl alcohol, 
 - **Aspen Sensitivity, Optimization, Constraint, Transfer blocks**: `add_sensitivity`
   (1-5 varied inputs, tabulated expressions), `add_optimization` (maximize/minimize with
   constraints), `add_constraint`, `add_transfer`
+- **Send and receive the file itself**: `export_backup` returns the open simulation as a full
+  .bkp (gzip + base64, in parts) and `import_backup` receives one and opens it as a working copy,
+  for clients that cannot reach this PC's disk, such as a viewer page shown beside Aspen
+- **Read and write hints**: tools that only read carry the MCP `readOnlyHint` annotation, so a
+  client can tell a read from a change (list in `safety.READ_ONLY_TOOLS`, kept conservative)
 - **Flowsheet layout**: `get_layout` (block and stream positions), `move_blocks` (absolute or
   relative moves; attached streams follow). Positions live only in the .bkp graphics
   section, so these save the working copy as .bkp, edit it and reopen it

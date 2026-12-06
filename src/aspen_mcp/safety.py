@@ -75,6 +75,37 @@ WRITE_TOOLS = frozenset({
 })
 
 
+# Tools that only read: they change neither the simulation nor any file the user
+# works with. Listed by hand and kept conservative; a tool that saves, runs, exports
+# or toggles anything stays out, as does one whose effect was not checked.
+# MCP clients use this to tell reads from writes (the readOnlyHint annotation).
+READ_ONLY_TOOLS = frozenset({
+    "safety_status", "get_change_log", "status", "probe", "help",
+    "list_all_streams", "get_stream", "get_streams", "get_stream_composition_info",
+    "list_block_ports", "list_all_ports", "list_all_blocks", "get_block", "block_status",
+    "explore", "get_value", "flowsheet_topology", "list_components", "get_property_method",
+    "list_reaction_sets", "list_tear_streams", "simulation_warnings",
+    "search_convergence_knowledge", "list_flowsheeting_objects", "get_flowsheeting_object",
+    "list_edr_exchangers", "get_edr", "get_utility_costs", "list_utilities", "get_utility",
+    "get_property_analysis", "get_estimation_results", "get_regression",
+    "list_column_internals", "describe_internals_params", "get_column_hydraulics",
+    "oconnell_efficiency", "column_height_estimate", "get_call_log", "get_sensitivity_history",
+})
+
+
+def annotations_for(tool: str) -> dict[str, bool] | None:
+    """MCP tool annotations for *tool*: read-only, declared write, or None when not classified."""
+    if tool in READ_ONLY_TOOLS:
+        return {"readOnlyHint": True}
+    if tool in WRITE_TOOLS:
+        return {"readOnlyHint": False}
+    if tool == "import_backup":          # logs itself (see tools/transfer.py), so it is not in WRITE_TOOLS
+        return {"readOnlyHint": False}
+    if tool == "export_backup":          # saves the working copy as .bkp; the simulation itself is unchanged
+        return {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True}
+    return None
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
