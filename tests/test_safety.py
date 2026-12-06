@@ -154,3 +154,40 @@ def test_open_file_tool_opens_copy_and_save_refuses_original(env, monkeypatch):
     assert saved == []
     assert simulation.tool_save().startswith("File saved")
     assert saved == [None]
+
+
+def test_timeout_is_reported_without_retry_or_reconnect(monkeypatch):
+    """A call past the COM timeout is still running in Aspen: no retry, no reconnect."""
+    import queue
+    import pytest
+    from aspen_mcp import com_bridge as cb
+
+    submitted = []
+
+    def fake_submit(fn, timeout=None):
+        submitted.append(getattr(fn, "__name__", "fn"))
+        if getattr(fn, "__name__", "") == "slow":
+            raise queue.Empty
+        return None
+
+    monkeypatch.setattr(cb._COM, "submit", fake_submit)
+    conn = cb.AspenConnection()
+    conn._app = object()
+
+    def slow():
+        pass
+
+    with pytest.raises(TimeoutError, match="still working"):
+        conn.call(slow)
+    assert submitted == ["slow"]
+
+
+def test_incomplete_scan_makes_one_com_call_per_block(fake_aspen, monkeypatch):
+    """The thorough scan of a 40-block file takes ~50 s: never one COM call for all of it."""
+    from aspen_mcp.tools import analysis
+    calls = []
+    monkeypatch.setattr(fake_aspen, "call", lambda fn: calls.append(fn) or fn())
+    monkeypatch.setattr(analysis, "_check_utilities_completeness", lambda tree: [])
+    out = analysis.tool_find_incomplete_inputs(thorough=True)
+    assert not out.startswith("Error"), out
+    assert len(calls) == 3          # list blocks, block B1, utilities
