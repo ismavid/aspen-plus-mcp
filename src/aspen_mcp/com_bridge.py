@@ -57,8 +57,9 @@ _CONNECTION_LOST_CODES = {
     0x800706BE,   # RPC_S_CALL_FAILED
     0x80010108,   # RPC_E_DISCONNECTED
     0x800706BF,   # RPC_S_CALL_FAILED_DNE
-    0x80004005,   # E_FAIL
 }
+# E_FAIL (0x80004005) is left out on purpose: Aspen raises it for ordinary
+# input errors too. A truly lost server is still caught by _is_dead().
 
 
 _ASPEN_EXE = os.environ.get(
@@ -87,11 +88,12 @@ def _rot_documents() -> list[str]:
 
 def _is_connection_error(exc):
     try:
-        if hasattr(exc, "hresult"):
-            return exc.hresult in _CONNECTION_LOST_CODES
+        # pywin32 reports HRESULTs as signed ints (-2147023174); compare unsigned.
+        if hasattr(exc, "hresult") and isinstance(exc.hresult, int):
+            return (exc.hresult & 0xFFFFFFFF) in _CONNECTION_LOST_CODES
         if hasattr(exc, "args") and len(exc.args) > 0:
             if isinstance(exc.args[0], int):
-                return exc.args[0] in _CONNECTION_LOST_CODES
+                return (exc.args[0] & 0xFFFFFFFF) in _CONNECTION_LOST_CODES
     except Exception:
         pass
     return False

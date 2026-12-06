@@ -9,9 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 from ..com_bridge import aspen
+from .. import snapshot
 from .analysis import _BLOCK_MODES
 from .connectivity import block_connections
-from .units import node_unit, read_unit_set
+from .units import node_unit, read_set_scalars, read_unit_set
 
 
 def _walk(root, *parts):
@@ -90,8 +91,16 @@ def tool_list_all_blocks() -> list[str]:
         return [f"Error: {exc}"]
 
 
-def tool_get_block(name: str) -> dict[str, Any]:
-    """Read block specifications and key results."""
+def tool_get_block(name: str, detail: str = "summary") -> dict[str, Any]:
+    """Read block specifications and key results.
+
+    detail="summary" (default): block type, the input values that are set,
+    scalar results (from the results snapshot when available), units and
+    connections. detail="full": every Input/Output/Subobjects/Connections/
+    Ports node, including unset values and profiles.
+    """
+    if detail != "full":
+        return _get_block_summary(name)
     try:
         def impl():
             result: dict[str, Any] = {"name": name}
@@ -115,12 +124,56 @@ def tool_get_block(name: str) -> dict[str, Any]:
                 result["unit_set"] = unit_set
 
             try:
-                from .streams import _get_block_ports_on_com
-                ports = _get_block_ports_on_com() or []
+                from .streams import cached_block_ports
+                ports = cached_block_ports()
                 result["connections"] = block_connections(ports, name)
             except Exception as exc:
                 result["connections_error"] = str(exc)
 
+            return result
+        return aspen.call(impl)
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+def _get_block_summary(name: str) -> dict[str, Any]:
+    try:
+        snap = snapshot.get()
+        entry = snap["blocks"].get(name) if snap else None
+
+        def impl():
+            from .streams import cached_block_ports
+            tree = aspen._app.RootModel("")
+            blk = _walk(tree, "Data", "Blocks", name)
+            if blk is None:
+                return {"error": f"Block '{name}' not found"}
+            result: dict[str, Any] = {"name": name, "type": blk.Value, "detail": "summary"}
+            units: dict[str, dict[str, str]] = {}
+            inp = _walk(tree, "Data", "Blocks", name, "Input")
+            if inp is not None:
+                vals, u = read_set_scalars(inp)
+                result["input"] = vals
+                if u:
+                    units["input"] = u
+            if entry is not None:
+                vals, u = snapshot.scalars(entry["fields"])
+                result["output"] = {k: v for k, v in vals.items() if v not in (None, "")}
+                result["read_from"] = "results snapshot"
+                u = {k: v for k, v in u.items() if k in result["output"]}
+            else:
+                out = _walk(tree, "Data", "Blocks", name, "Output")
+                vals, u = read_set_scalars(out) if out is not None else ({}, {})
+                result["output"] = vals
+            if u:
+                units["output"] = u
+            result["units"] = units
+            unit_set = read_unit_set(tree)
+            if unit_set:
+                result["unit_set"] = unit_set
+            try:
+                result["connections"] = block_connections(cached_block_ports(), name)
+            except Exception as exc:
+                result["connections_error"] = str(exc)
             return result
         return aspen.call(impl)
     except Exception as exc:

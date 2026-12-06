@@ -13,6 +13,7 @@ from fastmcp import FastMCP
 
 from .com_bridge import aspen
 from . import safety
+from . import snapshot
 from .tools.simulation import (
     tool_status,
     tool_attach,
@@ -32,6 +33,7 @@ from .tools.simulation import (
 from .tools.streams import (
     tool_list_all_streams,
     tool_get_stream,
+    tool_get_streams,
     tool_get_stream_composition_info,
     tool_set_stream_param,
     tool_set_stream_composition,
@@ -221,6 +223,26 @@ def _read_old_value(tool_name: str, args: dict) -> dict | None:
     return aspen.call(impl)
 
 
+# Run tools rebuild the results snapshot themselves after the run, so they
+# only invalidate before; every other write tool invalidates after.
+_RUN_TOOLS = frozenset({"run", "reinit_and_run"})
+
+
+def _invalidating(fn):
+    """Drop cached results (snapshot, ports) around a write tool."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        snapshot.invalidate()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            if fn.__name__ not in _RUN_TOOLS:
+                snapshot.invalidate()
+    return wrapper
+
+
 def create_server() -> FastMCP:
     mcp = FastMCP("Aspen Plus MCP")
 
@@ -231,6 +253,7 @@ def create_server() -> FastMCP:
         def deco(fn):
             if fn.__name__ in safety.WRITE_TOOLS:
                 fn = safety.logged(fn, _read_old_value)
+                fn = _invalidating(fn)
             return register(fn)
         return deco
 
@@ -378,6 +401,17 @@ def create_server() -> FastMCP:
         return tool_get_stream(name)
 
     @tool()
+    def get_streams(names: list[str] | None = None, fields: list[str] | None = None,
+                    composition: str | None = "MOLEFRAC") -> dict:
+        """Stream table for many streams in ONE call (prefer this over repeated
+        get_stream). Default columns: TEMP_OUT, PRES_OUT, VFRAC_OUT, MOLEFLMX,
+        MASSFLMX, VOLFLMX, SOURCE, DESTINATION; units listed once in "units".
+        names: subset of streams (default all). fields: other Aspen result
+        names. composition: MOLEFRAC | MASSFRAC | MOLEFLOW | MASSFLOW | None,
+        values in the order of "components". Needs results (run first)."""
+        return tool_get_streams(names, fields, composition)
+
+    @tool()
     def get_stream_composition_info(name: str) -> dict:
         """Get stream composition metadata (COMPTYPE, MW, flows)."""
         return tool_get_stream_composition_info(name)
@@ -488,14 +522,17 @@ def create_server() -> FastMCP:
         return tool_list_all_blocks()
 
     @tool()
-    def get_block(name: str) -> dict:
+    def get_block(name: str, detail: str = "summary") -> dict:
         """Read block specification and results.
 
+        detail="summary" (default): type, the input values that are set, scalar
+        results, units, connections. detail="full": every node incl. unset
+        inputs, profiles and subobjects (large).
         "units" gives the unit of each value per section (input/output/...),
         "unit_set" the file's unit set, and "connections" lists the block's
         inlet and outlet streams with their ports.
         """
-        return tool_get_block(name)
+        return tool_get_block(name, detail)
 
     @tool()
     def set_param(block_name: str, param: str, value: str | float) -> str:
@@ -772,7 +809,7 @@ def create_server() -> FastMCP:
         return tool_readback(file_path, mode)
 
     @tool()
-    def find_incomplete_inputs() -> str:
+    def find_incomplete_inputs(thorough: bool = False) -> str:
         """Scan the simulation for incomplete input nodes.
 
         Uses smart categorization per block type:
@@ -783,8 +820,10 @@ def create_server() -> FastMCP:
 
         For unknown block types, lists all active-but-unset params as before.
         CC Nodes/Output/User Table are filtered out.
+        Blocks that Aspen itself marks input-complete are skipped unless
+        thorough=True (then their optional params are listed too).
         """
-        return tool_find_incomplete_inputs()
+        return tool_find_incomplete_inputs(thorough)
 
     # -- tear streams -------------------------------------------------------
 

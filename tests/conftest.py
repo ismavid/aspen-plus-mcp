@@ -120,3 +120,12 @@ def fake_aspen(monkeypatch):
     monkeypatch.setattr(aspen, "_app", _FakeApp(mch_tree()), raising=False)
     monkeypatch.setattr(aspen, "call", lambda fn: fn())
     return aspen
+
+
+@pytest.fixture(autouse=True)
+def _fresh_snapshot_cache():
+    """Each test starts with no cached snapshot or ports."""
+    from aspen_mcp import snapshot
+    snapshot.invalidate()
+    yield
+    snapshot.invalidate()
