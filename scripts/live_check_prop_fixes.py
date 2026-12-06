@@ -90,6 +90,42 @@ def main() -> int:
         want = os.environ.get("DEBUG_EST_COMP")
         est_comp = want if want in comps else c1
 
+        def probe_analysis(n):
+            """Where the analysis results are: several routes into Output\\Prop Data."""
+            def impl():
+                obj = tree().FindNode(rf"{pa.FOLDER}\{n}")
+                res: dict[str, Any] = {}
+                for label, fn in (
+                    ("compstatus", lambda: obj.AttributeValue(12)),
+                    ("output", lambda: walk(obj.Elements("Output"), 2, 10)),
+                    ("find_proptab", lambda: walk(obj.FindNode(r"Output\Prop Data\PROPTAB"), 4)),
+                    ("item0", lambda: walk(obj.Elements("Output").Elements("Prop Data").Elements.Item(0), 4)),
+                    ("item_name", lambda: walk(obj.Elements("Output").Elements("Prop Data").Elements.Item("PROPTAB"), 4)),
+                    ("node_find", lambda: walk(obj.Elements("Output").Elements("Prop Data").FindNode("PROPTAB"), 4)),
+                    ("prop_data_dims", lambda: (lambda e: {"dim": e.Dimension, "rows": [e.RowCount(d) for d in range(int(e.Dimension or 0))]})(obj.Elements("Output").Elements("PROP_DATA").Elements)),
+                    ("input", lambda: walk(obj.Elements("Input"), 1, 40)),
+                ):
+                    try:
+                        v = fn()
+                        res[label] = v if v is not None else "None"
+                    except Exception as exc:
+                        res[label] = f"{type(exc).__name__}: {exc}"[:300]
+                return res
+            out = aspen.call(impl)
+            try:
+                from aspen_mcp import snapshot
+                snap = snapshot.get()
+                if snap is None:
+                    out["snapshot"] = f"no snapshot: {snapshot.last_error}"
+                else:
+                    hits = {tag: {k: str(v)[:600] for k, v in objs.items() if n in str(k).upper()}
+                            for tag, objs in snap["objects"].items()}
+                    out["snapshot_tags"] = sorted(snap["objects"])
+                    out["snapshot_hits"] = {t: h for t, h in hits.items() if h}
+            except Exception as exc:
+                out["snapshot"] = f"{type(exc).__name__}: {exc}"
+            return out
+
         # A
         A: dict[str, Any] = {}
         step(A, "add_PURE1", lambda: pa.tool_add_pure_analysis("PURE1", "CP", [c1], 300, 400))
@@ -104,7 +140,7 @@ def main() -> int:
                              for k, v in g.items()}
             ok = ok and bool(g.get("rows"))
             if not g.get("rows"):
-                step(A, f"tree_{n}_output", lambda n=n: find(rf"{pa.FOLDER}\{n}\Output", 5))
+                step(A, f"probe_{n}", lambda n=n: probe_analysis(n))
         passed["A"] = ok
         r["A_analysis"] = A
 
@@ -126,7 +162,10 @@ def main() -> int:
         step(C, "run_class", lambda: pe.tool_set_run_class("DRS"))
         step(C, "call1_columns", lambda: pe.tool_add_regression_data("DSET1", [c1, c2]))
         ncols = len((C.get("call1_columns") or {}).get("columns") or []) or 4
-        pts = [[float(10 * (i + 1) + j) for j in range(ncols)] for i in range(3)]   # placeholders
+        # placeholders in range for the TPXY columns (T, P, x1, x2, y1, y2); not data
+        base = [[80.0, 1.0, 0.30, 0.70, 0.40, 0.60], [82.0, 1.0, 0.20, 0.80, 0.30, 0.70],
+                [85.0, 1.0, 0.10, 0.90, 0.20, 0.80]]
+        pts = [row[:ncols] + [0.5] * max(0, ncols - len(row)) for row in base]
         step(C, "call2_points", lambda: pe.tool_add_regression_data("DSET1", [c1, c2], points=pts))
         step(C, "call3_again", lambda: pe.tool_add_regression_data("DSET1", [c1, c2], points=pts[:2]))
 
