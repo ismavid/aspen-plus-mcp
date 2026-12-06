@@ -89,6 +89,7 @@ from .tools.edr import (
     tool_set_edr_inputs,
     tool_get_utility_costs,
 )
+from .tools.economics import tool_economics_status, tool_prepare_economics
 from .tools.prop_analysis import (
     tool_add_binary_analysis,
     tool_add_pure_analysis,
@@ -1029,6 +1030,21 @@ def create_server() -> FastMCP:
         Then run reinit_and_run. Converting a HeatX to rigorous mode still needs the GUI.
         """
         return tool_set_edr_inputs(block, scalars, arrays)
+
+    @tool()
+    def prepare_economics() -> dict:
+        """Hand Aspen Economics (capital and operating cost) to the user: Economics cannot
+        be scripted on V15, so this returns the working copy to open in the Aspen window
+        and the clicks (activate, evaluate, save as .apwz). Changes nothing; warns if
+        edits are not saved yet."""
+        return tool_prepare_economics()
+
+    @tool()
+    def economics_status(file_path: str | None = None) -> dict:
+        """Economics state of a saved .bkp (default: the open working copy as last saved):
+        whether Economics is activated, its dashboard flags, and any Economics scenarios
+        (.izp/.szp) in the folder with their dates. Read-only."""
+        return tool_economics_status(file_path)
 
     @tool()
     def get_utility_costs() -> dict:
