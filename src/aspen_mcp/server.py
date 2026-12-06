@@ -83,6 +83,7 @@ from .tools.analysis_objects import (
     tool_add_transfer,
 )
 from .tools.layout import tool_get_layout, tool_move_blocks
+from .tools.tidy import tool_tidy_layout
 from .tools.edr import (
     tool_list_edr_exchangers,
     tool_get_edr,
@@ -560,6 +561,8 @@ def create_server() -> FastMCP:
     def add_block(name: str, block_type: str) -> str:
         """Add a block (HEATER, MIXER, RGIBBS, RPLUG, RCSTR, RSTOIC, etc).
 
+        When the flowsheet is built, call tidy_layout once to arrange the drawing.
+
         RGIBBS: just TEMP+PRES, no RXN_ID needed.
         RPLUG/RCSTR: use insert_row + set_value for RXN_ID.
         RStoic: use setup_block_reaction() for block-level stoichiometry.
@@ -1005,6 +1008,20 @@ def create_server() -> FastMCP:
         Refused on a document attached from the GUI.
         """
         return tool_move_blocks(moves, relative, move_terminals)
+
+    @tool()
+    def tidy_layout(gap_x: float = 1.4, gap_y: float = 0.8, preview: bool = False):
+        """Arrange the flowsheet drawing tidily: blocks left to right in process order
+        (feeds on the left, recycles drawn in a lane under the process), streams
+        re-drawn with right-angle bends from each block's real port.
+
+        Call it once after building or extending a flowsheet (add_block / connect).
+        gap_x / gap_y: free space between columns / between stacked blocks, in Aspen
+        drawing units. preview=True returns the planned positions without changing
+        the file. Works on the working copy: saves it as .bkp, edits the drawing,
+        reopens it (results reload from the file). Refused on a GUI-attached document.
+        """
+        return tool_tidy_layout(gap_x, gap_y, preview)
 
     @tool()
     def list_edr_exchangers() -> dict:

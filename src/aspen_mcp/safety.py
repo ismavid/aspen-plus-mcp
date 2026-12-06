@@ -66,7 +66,7 @@ WRITE_TOOLS = frozenset({
     # utilities
     "add_utility", "batch_add_utilities", "remove_utility",
     # flowsheet drawing
-    "move_blocks",
+    "move_blocks", "tidy_layout",
     # EDR
     "set_edr_inputs",
     # property analysis

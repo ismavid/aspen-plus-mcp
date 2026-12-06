@@ -51,7 +51,7 @@ from scratch and run with `PER_ERROR = 0`, product at 99.84 wt% benzyl alcohol, 
 - **Aspen Sensitivity, Optimization, Constraint, Transfer blocks**: `add_sensitivity`
   (1-5 varied inputs, tabulated expressions), `add_optimization` (maximize/minimize with
   constraints), `add_constraint`, `add_transfer`
-- **Flowsheet layout**: `get_layout` (block and stream positions), `move_blocks` (absolute or
+- **Flowsheet layout**: `get_layout` (block and stream positions), `tidy_layout` (arrange the whole drawing left to right with right-angle streams), `move_blocks` (absolute or
   relative moves; attached streams follow). Positions live only in the .bkp graphics
   section, so these save the working copy as .bkp, edit it and reopen it
 - **EDR exchangers and costs**: `list_edr_exchangers`, `get_edr` (area ratio, dP, nozzle
